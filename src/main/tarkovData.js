@@ -238,6 +238,7 @@ function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn
     scenePath: m.scenePath,
     wiki: m.wiki || null,
     extracts: (m.extracts || []).map((e) => ({
+      key: e.name, // game exit name, which extract objectives refer to
       name: tMap(e.name),
       faction: e.faction || factionById[e.name] || 'shared',
       kinds: extractKinds(e.name, tMap(e.name)),
@@ -251,7 +252,7 @@ function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn
       // car extracts: pay to leave
       payment: e.transferItem?.item ? { id: ref(e.transferItem.item), count: e.transferItem.count || 1 } : null,
     })),
-    transits: (m.transits || []).map((e) => ({ name: tMap(e.description), position: e.position, top: e.top, bottom: e.bottom })),
+    transits: (m.transits || []).map((e) => ({ key: String(e.description || '').replace(/_DESC$/, ''), to: e.map || null, name: tMap(e.description), position: e.position, top: e.top, bottom: e.bottom })),
     // Locked doors and car trunks, and the key that opens each.
     locks: (m.locks || [])
       .filter((l) => l.key && l.position)
@@ -343,6 +344,7 @@ function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn
         optional: !!o.optional,
         count: o.count || null,
         maps: o.maps || [],
+        exitName: o.exitName || null, // extract objectives: the exit or transit to use
         zones: (o.zones || []).map(zone),
         possibleLocations: (o.possibleLocations || []).map((l) => ({ map: l.map, positions: l.positions })),
         questItem: qi

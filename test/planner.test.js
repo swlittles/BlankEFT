@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { planRoute, buildLoadout, nearestSpawn } = require('../src/renderer/planner');
+const { planRoute, buildLoadout, nearestSpawn, exitTarget } = require('../src/renderer/planner');
 
 const M = 'map1';
 const obj = (id, extra = {}) => ({ id, type: 'visit', description: id, maps: [M], zones: [], possibleLocations: [], items: [], useAny: [], requiredKeys: [], usingWeapon: [], usingWeaponMods: [], wearing: [], ...extra });
@@ -52,4 +52,34 @@ test('nearest spawn', () => {
   const n = nearestSpawn([{ position: { x: 0, z: 0 } }, { position: { x: 30, z: 40 } }], { x: 28, z: 41 });
   assert.deepStrictEqual(n.spawn.position, { x: 30, z: 40 });
   assert.ok(n.distance < 3);
+});
+
+test('extract objectives: pinned to the named exit or transit, or to your chosen extract', () => {
+  const map = {
+    id: M,
+    extracts: [{ key: 'Gate_o', name: 'Courtyard Gate', position: { x: 40, y: 0, z: 0 } }, { key: 'E9', name: 'Klimov Street (Flare)', position: { x: 90, y: 0, z: 0 } }],
+    transits: [{ key: 'TR_1', name: 'Transit to Shoreline', position: { x: 70, y: 0, z: 0 } }],
+  };
+  const named = obj('named', { type: 'extract', exitName: 'Gate_o', description: 'Survive and extract through the Courtyard Gate' });
+  const spaced = obj('spaced', { type: 'extract', exitName: ' E9', description: 'Survive and extract through Klimov Street (Flare)' });
+  const byName = obj('byName', { type: 'extract', description: 'Survive and extract from Map through Klimov Street (Flare)' });
+  const transit = obj('transit', { type: 'extract', description: 'Use the transit from Customs to Shoreline (In one raid)' });
+  const any = obj('any', { type: 'extract', description: 'Survive and extract from Shoreline' });
+  const otherMap = obj('other', { type: 'extract', maps: ['elsewhere'], exitName: 'Gate_o' });
+  assert.strictEqual(exitTarget(named, map).name, 'Courtyard Gate');
+  assert.strictEqual(exitTarget(spaced, map).name, 'Klimov Street (Flare)');
+  assert.strictEqual(exitTarget(byName, map).name, 'Klimov Street (Flare)');
+  assert.strictEqual(exitTarget(transit, map).name, 'Transit to Shoreline');
+  assert.strictEqual(exitTarget(any, map), null);
+  assert.strictEqual(exitTarget(otherMap, map), null);
+
+  const tasks = [{ id: 't', name: 'T', objectives: [named, transit, any] }];
+  // no extract picked: "extract through any exit" has no spot yet
+  let r = planRoute(tasks, M, { start: { x: 0, z: 0 }, map });
+  assert.deepStrictEqual(r.stops.map((s) => s.objective.id), ['named', 'transit']);
+  assert.deepStrictEqual(r.anywhere.map((a) => a.objective.id), ['any']);
+  // with an extract picked it becomes the last stop, at that extract
+  r = planRoute(tasks, M, { start: { x: 0, z: 0 }, end: { x: 100, z: 0 }, map });
+  assert.deepStrictEqual(r.stops.map((s) => s.objective.id), ['named', 'transit', 'any']);
+  assert.deepStrictEqual(r.stops[2].point.position, { x: 100, z: 0 });
 });

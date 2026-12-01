@@ -196,7 +196,7 @@ function currentRoute() {
   if (isScav(plan)) return scavRoute(plan, map);
   const ex = plan.extract ? map.extracts.find((e) => e.name === plan.extract) : null;
   const start = routeStart();
-  const r = Planner.planRoute(plannedTasks(), S.mapId, { start: start?.position || null, end: ex?.position || null, objectivesDone: S.state.objectivesDone || {} });
+  const r = Planner.planRoute(plannedTasks(), S.mapId, { start: start?.position || null, end: ex?.position || null, objectivesDone: S.state.objectivesDone || {}, map });
   return { ...r, start: start?.position || null, startLabel: start?.label || null, startLive: !!start?.live, end: ex?.position || null, extract: ex };
 }
 
@@ -278,6 +278,9 @@ function markerEntries(mapId) {
         if (loc.map !== mapId) continue;
         for (const p of loc.positions) out.push({ task, state, objective, kind: 'item', item: { position: p }, questItem: objective.questItem });
       }
+      // extract objectives have no zones: pin the exit or transit they name
+      const exit = !objective.zones.length && Planner.exitTarget(objective, S.mapById.get(mapId));
+      if (exit) out.push({ task, state, objective, kind: 'item', item: { position: exit.position } });
     }
   }
   return out;
@@ -943,8 +946,18 @@ function renderScavPlan(el, map, plan) {
   el.innerHTML = html;
 }
 
+// Number on the Raid plan tab: quests planned for the map you're looking at (hidden when none).
+function renderPlanCount() {
+  const badge = $('#plan-count');
+  const n = S.data && S.mapId && !isScav() ? plannedTasks().length : 0;
+  badge.textContent = n;
+  badge.hidden = !n;
+  badge.title = `${n} quest${n === 1 ? '' : 's'} in this map's raid plan`;
+}
+
 function renderPlan() {
   const el = $('#tab-plan');
+  renderPlanCount();
   if (!S.data || !S.mapId) return;
   const map = S.mapById.get(S.mapId);
   const plan = getPlan();
@@ -1463,9 +1476,12 @@ async function onState(st) {
     if (t.kind === 'prestige') return toast(`Prestige detected in ${t.modeLabel}. Quest progress for that mode starts fresh.`, 'ok');
     if (t.kind === 'update') return window.Updates?.show(t.version);
     if (t.kind !== 'task') return;
-    const name = S.taskById.get(t.taskId)?.name || 'Unknown quest';
     const verb = { started: 'Quest started', finished: 'Quest completed', failed: 'Quest failed' }[t.status];
-    toast(`${verb}: ${name}`, t.status === 'failed' ? 'error' : 'ok');
+    const task = S.taskById.get(t.taskId);
+    // Story chapter steps (Tour, Falling Skies, The Ticket…) come from traders too, but tarkov.dev
+    // has no data on them, so there's no name, map or objectives to show.
+    if (!task) return toast(`${verb}: a story chapter step. tarkov.dev has no data on story chapters, so BlankEFT can't show or track it.`, 'ok');
+    toast(`${verb}: ${task.name}`, t.status === 'failed' ? 'error' : 'ok');
   });
   await onState(await window.tqm.getState());
 })();

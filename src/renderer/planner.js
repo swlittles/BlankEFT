@@ -9,13 +9,57 @@ function objectiveRelevant(o, mapId) {
   return o.maps.length === 0 || o.maps.includes(mapId) || o.zones.some((z) => z.map === mapId) || o.possibleLocations.some((l) => l.map === mapId);
 }
 
-/** Candidate points for one objective on this map. */
-function objectivePoints(o, mapId) {
+/**
+ * Where an extract objective happens on this map. tarkov.dev gives these no zones, but most name
+ * the exit ("Gate_o", "STR_TRANSIT_4") or the map a transit leads to ("Use the transit from
+ * Customs to Shoreline"). Returns the extract/transit, or null for "extract through any exit".
+ */
+function exitTarget(o, map) {
+  if (o.type !== 'extract' || !map) return null;
+  if (o.maps.length && map.id && !o.maps.includes(map.id)) return null; // another map's exit
+  const extracts = map.extracts || [];
+  const transits = map.transits || [];
+  const key = (o.exitName || '').trim();
+  if (key) {
+    const e = extracts.find((x) => x.key === key) || transits.find((x) => x.key === key);
+    if (e?.position) return e;
+  }
+  // "... extract from Lighthouse through Road to Military Base V-Ex"
+  // (stops before "while…", "with…" and "(In one raid)", but keeps names like "Klimov Street (Flare)")
+  const via = /\bthrough (?:the )?(.+?)(?: while\b| with\b| \(in one raid\)|$)/i.exec(o.description || '');
+  if (via) {
+    const name = via[1].trim().toLowerCase();
+    const e = extracts.find((x) => x.position && (x.name || '').toLowerCase() === name);
+    if (e) return e;
+  }
+  const m = /\btransit\b.*?\bto (.+?)(?: \(in one raid\)|$)/i.exec(o.description || '');
+  if (m) {
+    const dest = m[1].trim().toLowerCase();
+    const t = transits.find((x) => x.position && (x.name || '').toLowerCase().endsWith(dest));
+    if (t) return t;
+  }
+  return null;
+}
+
+/** Is this an "extract through any exit" objective (no particular exit or transit)? */
+const anyExit = (o) => o.type === 'extract' && !(o.exitName || '').trim() && !/\b(through|transit)\b/i.test(o.description || '');
+
+/**
+ * Candidate points for one objective on this map.
+ * @param opts { map: map model (extracts, transits), end: {x,z}|null your chosen extract }
+ */
+function objectivePoints(o, mapId, opts = {}) {
   const pts = [];
   for (const z of o.zones) if (z.map === mapId && z.position) pts.push({ position: z.position, kind: 'zone', item: z });
   for (const l of o.possibleLocations) {
     if (l.map !== mapId) continue;
     for (const p of l.positions) pts.push({ position: p, kind: 'item', item: { position: p } });
+  }
+  if (!pts.length && o.type === 'extract') {
+    const exit = exitTarget(o, opts.map);
+    if (exit) pts.push({ position: exit.position, kind: 'exit', item: exit });
+    // "Survive and extract": done at whichever extract you picked, so it's the last stop
+    else if (anyExit(o) && opts.end) pts.push({ position: opts.end, kind: 'exit', item: { position: opts.end } });
   }
   return pts;
 }
@@ -23,7 +67,7 @@ function objectivePoints(o, mapId) {
 /**
  * @param tasks   planned task objects
  * @param mapId   API map id
- * @param opts    { start: {x,z}|null, end: {x,z}|null, objectivesDone: {} }
+ * @param opts    { start: {x,z}|null, end: {x,z}|null, objectivesDone: {}, map: map model (for extract objectives) }
  * @returns { stops: [{task, objective, point}], anywhere: [{task, objective}], length }
  */
 function planRoute(tasks, mapId, opts = {}) {
@@ -33,7 +77,7 @@ function planRoute(tasks, mapId, opts = {}) {
   for (const task of tasks) {
     for (const objective of task.objectives) {
       if (done[objective.id] || !objectiveRelevant(objective, mapId)) continue;
-      const pts = objectivePoints(objective, mapId);
+      const pts = objectivePoints(objective, mapId, opts);
       if (pts.length) groups.push({ task, objective, pts });
       else if (objective.maps.includes(mapId) || objective.maps.length === 0) {
         if (!['giveItem', 'giveQuestItem', 'traderLevel', 'traderStanding', 'taskStatus', 'skill', 'buildWeapon', 'sellItem', 'experience'].includes(objective.type)) {
@@ -164,6 +208,6 @@ function nearestSpawn(spawns, p) {
   return best ? { spawn: best, distance: bestD } : null;
 }
 
-const Planner = { planRoute, buildLoadout, nearestSpawn, objectiveRelevant, objectivePoints };
+const Planner = { planRoute, buildLoadout, nearestSpawn, objectiveRelevant, objectivePoints, exitTarget };
 if (typeof module !== 'undefined' && module.exports) module.exports = Planner;
 if (typeof window !== 'undefined') window.Planner = Planner;
