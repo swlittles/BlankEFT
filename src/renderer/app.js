@@ -1,9 +1,9 @@
 'use strict';
-/* global MapView, escapeHtml, Planner, Loot, ArmoryViews, AV, QuestDetails, BossesView, KeysView */
+/* global MapView, escapeHtml, Planner, Loot, ArmoryViews, AV, QuestDetails, BossesView, KeysView, StoryView */
 
 const $ = (sel) => document.querySelector(sel);
 const STATUS_LABEL = { started: 'Active', available: 'Available', completed: 'Completed', failed: 'Failed', locked: 'Locked' };
-const SOURCE_LABEL = { log: 'from game logs', manual: 'set by you', inferred: 'inferred from later quests', computed: 'from prerequisites' };
+const SOURCE_LABEL = { log: 'from game logs', manual: 'set by you', inferred: 'inferred from later quests', computed: 'from prerequisites', event: 'past event quest, no longer given out', eventEnded: 'you started it, but the event ended before you finished it' };
 const RAID_LABEL = { inRaid: 'In raid', loading: 'Loading into', menu: 'In menu · last map', unknown: 'Waiting for logs' };
 
 const S = {
@@ -447,7 +447,7 @@ function questCardHtml(t, status, { inPlan = false } = {}) {
   const hasMarkers = objs.some((o) => o.zones.some((z) => z.map === S.mapId) || o.possibleLocations.some((l) => l.map === S.mapId));
   html += `<div class="quest-card status-${status}${inPlan ? ' in-plan' : ''}" data-task="${t.id}">
     <div class="qc-head">
-      <button class="link qc-name" data-act="focus" ${hasMarkers ? '' : 'disabled title="No map markers for this quest"'}>${escapeHtml(t.name)}</button>${keyIcon(t)}
+      <button class="link qc-name" data-act="focus" ${hasMarkers ? '' : 'disabled title="No map markers for this quest"'}>${escapeHtml(t.name)}</button>${extraTag(t)}${keyIcon(t)}
       ${inPlan ? '<span class="plan-chip" title="This quest is in your raid plan for this map">✓ Raid plan</span>' : ''}<span class="trader">${escapeHtml(t.trader.name)}</span>
     </div>
     <div class="qc-unlocks">${unlockBadges(t)}
@@ -569,6 +569,15 @@ function unlockLine(u) {
 function keyGroups(t) {
   return (t.neededKeys || []).filter((nk) => nk.keys?.length);
 }
+/** Tag for quests BlankEFT adds itself because tarkov.dev doesn't have them (new and event quests). */
+function extraTag(t) {
+  if (!t.extra) return '';
+  const what = t.extra.historical ? 'Past event' : t.extra.event ? 'Event' : 'New';
+  const from = t.extra.source === 'wiki' ? 'its page on the Escape from Tarkov Wiki' : 'TarkovTracker’s data overlay';
+  const tip = `${t.extra.historical ? 'An event quest from an event that has ended. ' : ''}tarkov.dev doesn't have this quest, so BlankEFT adds it from ${from}. Map locations may be missing: see the pictures in Details.`;
+  return ` <span class="tag extra" title="${escapeHtml(tip)}">${what}</span>`;
+}
+
 function keyIcon(t) {
   if (!keyGroups(t).length) return '';
   return `<span class="key-icon" data-key-task="${t.id}" tabindex="0" aria-label="Needs a key">🔑</span>`;
@@ -715,7 +724,7 @@ function renderQuestList() {
       const mapName = t.mapId ? S.mapById.get(t.mapId)?.name : '';
       return `<div class="quest-row" data-task="${t.id}">
         <div class="qr-main">
-          <div class="qr-name"><a href="#" data-details title="Show pictures, items and rewards">${escapeHtml(t.name)}</a>${keyIcon(t)}${t.kappaRequired ? ' <span class="tag" title="Required for Kappa">K</span>' : ''} ${unlockBadges(t)}</div>
+          <div class="qr-name"><a href="#" data-details title="Show pictures, items and rewards">${escapeHtml(t.name)}</a>${extraTag(t)}${keyIcon(t)}${t.kappaRequired ? ' <span class="tag" title="Required for Kappa">K</span>' : ''} ${unlockBadges(t)}</div>
           <div class="qr-sub muted small">${escapeHtml(t.trader.name)} · lvl ${t.minPlayerLevel}${mapName ? ` · ${escapeHtml(mapName)}` : ''}${completedWhen(st)}</div>
         </div>
         ${statusChip(st)}
@@ -797,6 +806,7 @@ function renderSettings() {
 
     <h3>Data</h3>
     <p class="muted small">Quests, maps and positions come from <a href="#" data-link="https://tarkov.dev">tarkov.dev</a> (${escapeHtml(S.dataMode || '')} data)${st.dataError ? ` — <span class="err">${escapeHtml(st.dataError)}</span>` : ''}.</p>
+    <p class="muted small">Story chapters and quests tarkov.dev doesn't have yet come from TarkovTracker's <a href="#" data-link="https://github.com/miwidot/stammtisch-tracker-overlay">tarkov-data-overlay</a> (MIT) and the <a href="#" data-link="https://escapefromtarkov.fandom.com">Escape from Tarkov Wiki</a>, which also supplies the pictures (CC BY-SA).</p>
     <button id="refresh-data">Refresh quest data</button>
     <button id="reset-manual" class="danger">Clear my manual changes</button>
   `;
@@ -813,12 +823,13 @@ async function showView(name) {
   $('#view-guns').hidden = name !== 'guns';
   $('#view-bosses').hidden = name !== 'bosses';
   $('#view-keys').hidden = name !== 'keys';
+  $('#view-story').hidden = name !== 'story';
   if (name === 'map') {
     mapView.map?.invalidateSize();
     return;
   }
-  if (name === 'bosses' || name === 'keys') {
-    (name === 'bosses' ? BossesView : KeysView).render();
+  if (name === 'bosses' || name === 'keys' || name === 'story') {
+    ({ bosses: BossesView, keys: KeysView, story: StoryView })[name].render();
     return;
   }
   renderArmoryView();
@@ -836,7 +847,8 @@ window.showView = showView;
 function renderArmoryView() {
   if (currentView === 'bosses') BossesView.render();
   if (currentView === 'keys') KeysView.render();
-  if (['map', 'bosses', 'keys'].includes(currentView)) return;
+  if (currentView === 'story') StoryView.render();
+  if (['map', 'bosses', 'keys', 'story'].includes(currentView)) return;
   if (AV.armory && AV.dataMode !== S.state.dataMode && !AV.loading) {
     // switched between PvE and PvP data: reload, then draw again
     ArmoryViews.ensureArmory().then(renderArmoryView, (err) => toast(`Could not load weapon data: ${err.message || err}`, 'error'));
@@ -1303,6 +1315,7 @@ function wire() {
   ArmoryViews.wireAmmo();
   BossesView.wire();
   KeysView.wire();
+  StoryView.wire();
   ArmoryViews.wireGuns();
   $('#floor-select').addEventListener('change', (e) => mapView.setFloor(e.target.value || null));
   $('#filter-seg').addEventListener('click', (e) => {
@@ -1478,9 +1491,8 @@ async function onState(st) {
     if (t.kind !== 'task') return;
     const verb = { started: 'Quest started', finished: 'Quest completed', failed: 'Quest failed' }[t.status];
     const task = S.taskById.get(t.taskId);
-    // Story chapter steps (Tour, Falling Skies, The Ticket…) come from traders too, but tarkov.dev
-    // has no data on them, so there's no name, map or objectives to show.
-    if (!task) return toast(`${verb}: a story chapter step. tarkov.dev has no data on story chapters, so BlankEFT can't show or track it.`, 'ok');
+    // Usually a brand-new or event quest that neither tarkov.dev nor BlankEFT's own extra list has yet
+    if (!task) return toast(`${verb}, but BlankEFT has no data on this quest yet (tarkov.dev doesn't list it; it's usually a new event quest).`, 'ok');
     toast(`${verb}: ${task.name}`, t.status === 'failed' ? 'error' : 'ok');
   });
   await onState(await window.tqm.getState());

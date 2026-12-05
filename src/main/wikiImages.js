@@ -52,13 +52,49 @@ function parseWikiImages(html) {
   return out;
 }
 
+const ENTITIES = { amp: '&', quot: '"', '#039': "'", '#39': "'", lt: '<', gt: '>', nbsp: ' ' };
+/** HTML fragment → plain text. */
+function htmlText(html) {
+  return String(html || '')
+    .replace(/<span class="mw-editsection[\s\S]*?<\/span><\/span>/g, '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(#?\w+);/g, (m, e) => ENTITIES[e] ?? (/^#\d+$/.test(e) ? String.fromCharCode(Number(e.slice(1))) : m))
+    .replace(/[ \t]+/g, ' ')
+    .trim();
+}
+
+/**
+ * A parsed wiki page split at its headings (h2-h4): [{ level, heading, text, images }] in page order.
+ * Story chapter pages have a "Guide" with one heading per step and that step's pictures under it.
+ */
+function parseWikiSections(html) {
+  html = String(html || '');
+  const heads = [...html.matchAll(/<h([2-4])\b[^>]*>([\s\S]*?)<\/h\1>/g)];
+  const out = [];
+  for (let i = 0; i < heads.length; i++) {
+    const m = heads[i];
+    const body = html.slice(m.index + m[0].length, i + 1 < heads.length ? heads[i + 1].index : html.length);
+    const heading = htmlText(m[2]).replace(/\[\]$/, '').trim();
+    if (!heading || heading === 'Contents') continue;
+    // paragraphs and list items (not picture galleries), as plain text
+    const parts = [...body.matchAll(/<p>([\s\S]*?)<\/p>|<li>((?:(?!<li)[\s\S])*?)<\/li>/g)]
+      .map((x) => (x[1] != null ? htmlText(x[1]) : x[2] && !/<img|gallery/.test(x[2]) ? `• ${htmlText(x[2])}` : ''))
+      .filter((t) => t && t !== '•');
+    out.push({ level: Number(m[1]), heading, text: parts.join('\n').slice(0, 2500), images: parseWikiImages(body) });
+  }
+  return out;
+}
+
 class WikiImages {
   constructor(cacheDir) {
     this.dir = path.join(cacheDir, 'wiki');
     fs.mkdirSync(this.dir, { recursive: true });
   }
 
-  /** Pictures for a wiki link: { page, images, stale? }. Cached for a week; a stale cache beats nothing. */
+  /**
+   * Pictures for a wiki link: { page, images, sections, stale? }. Cached for a week; a stale cache
+   * beats nothing. `sections` splits the page at its headings (see parseWikiSections).
+   */
   async forLink(link) {
     const page = pageFromLink(link);
     if (!page) return { page: null, images: [] };
@@ -69,21 +105,24 @@ class WikiImages {
     } catch {
       /* not cached */
     }
-    if (cached && Date.now() - cached.fetchedAt < MAX_AGE_MS) return { page, images: cached.images };
+    // (caches from before sections were kept are fetched again)
+    if (cached?.sections && Date.now() - cached.fetchedAt < MAX_AGE_MS) return { page, images: cached.images, sections: cached.sections };
     try {
       const url = `${API}?action=parse&format=json&prop=text&redirects=1&page=${encodeURIComponent(page)}`;
       const res = await fetch(url, { headers: { 'user-agent': USER_AGENT }, signal: AbortSignal.timeout(20000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
       if (json.error) throw new Error(json.error.info || json.error.code);
-      const images = parseWikiImages(json.parse?.text?.['*']);
-      fs.writeFileSync(file, JSON.stringify({ fetchedAt: Date.now(), images }));
-      return { page, images };
+      const html = json.parse?.text?.['*'];
+      const images = parseWikiImages(html);
+      const sections = parseWikiSections(html);
+      fs.writeFileSync(file, JSON.stringify({ fetchedAt: Date.now(), images, sections }));
+      return { page, images, sections };
     } catch (err) {
-      if (cached) return { page, images: cached.images, stale: true };
-      return { page, images: [], error: String(err.message || err) };
+      if (cached) return { page, images: cached.images, sections: cached.sections || [], stale: true };
+      return { page, images: [], sections: [], error: String(err.message || err) };
     }
   }
 }
 
-module.exports = { WikiImages, parseWikiImages, pageFromLink };
+module.exports = { WikiImages, parseWikiImages, parseWikiSections, pageFromLink };

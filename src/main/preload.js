@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('tqm', {
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
   wikiImages: (link) => ipcRenderer.invoke('wiki:images', link),
+  storyChapters: () => ipcRenderer.invoke('story:chapters'),
+  setStory: (chapterId, status) => ipcRenderer.invoke('story:set', { chapterId, status }),
   on: (channel, fn) => {
     if (!['state', 'position', 'toast', 'update'].includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));

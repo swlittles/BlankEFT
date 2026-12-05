@@ -20,6 +20,8 @@ A Windows desktop companion for Escape from Tarkov that:
 - **Boss spawns (💀 Bosses, on by default):** a skull on every spot a boss can spawn. Hover it to see which bosses can appear there, the chance of each, and their guards. Raiders, Rogues, Cultists and the Goons are included.
 - **Walking paths (🥾, off by default):** raid routes follow the ground instead of straight lines. The app redraws each map's own vector art as a walkability grid (water, rocks, fences and the map edge block; roads are preferred; buildings and minefields or sniper zones are avoided) and finds the cheapest path between stops. It's an approximation: the art has no interior walls, doors or stairs, so paths inside buildings are rough. Lab, Labyrinth and Icebreaker only have image tiles, so they keep straight lines.
 - **Map filters panel (left of the map):** the map and floor, which quests get markers (Active / + Available / All / Plan), and the layers (Extracts, Spawns, Keys, Bosses, Loot) with their options underneath. Hide it with the ‹ tab on the map's left edge for a bigger map; it remembers the choice.
+- **Story tab:** the ten story chapters (Tour, Falling Skies, Batya, The Unheard, Blue Fire, They Are Already Here, Accidental Witness, The Labyrinth, The Ticket, Boreas) with every step. Under each step are the pictures and directions from that step's part of the chapter's wiki guide: location marked on the map, the spot itself, and so on. Click a picture to enlarge it. Tick steps as you go. The game doesn't log story hand-ins, so the chapter status is a hint from the game's output log: it lists the steps of each chapter in progress that you haven't reached yet. A chapter in your latest session shows **In progress** with how many steps you've reached; one that dropped out shows **Probably finished**. Set the status yourself if the hint is wrong.
+- **Quests tarkov.dev doesn't have:** new and event quests that tarkov.dev hasn't added (the Lighthouse event chains, the Halloween quests, Pay the Fare!, the To the Light chain and more) are added from TarkovTracker's data overlay and their wiki pages, so they're named, tracked from your logs and get wiki pictures in Details. They're tagged **New**, **Event** or **Past event**. A past event quest you started but didn't finish stops counting as active.
 - **Live position:** press your in-game screenshot key during a raid and an arrow shows where you are and which way you're facing. The arrow direction was checked against 209 pairs of real screenshots and on every map rotation.
 
 PvE, PvP and PvP Season each keep separate progress and their own prestige level, the same way the game does. PvE is shown by default. Switch with **Mode** in the top bar, or pick "Follow the game".
@@ -56,10 +58,13 @@ Build the installer locally with `npm run dist` (output in `dist/`). To publish 
 | Prestige | `backend_000.log`: `<--- Response … /client/prestige/obtain` |
 | Raid start/end | `GameStarted`, `Network game matching aborted`, `UserMatchOver` notification |
 | Quest started / failed / finished | `push-notifications_000.log`: `ChatMessageReceived` with message type 10 / 11 / 12; the quest id is the first word of `templateId` |
+| Story chapter hints | `output_000.log`: `Can't find condition for target <step> quest id: <chapter>`, written while a chapter has steps you haven't reached |
 | Your position | Screenshot filenames in `Documents\Escape from Tarkov\Screenshots` (with facing). Occasional `Reason:…, Position:(x, y, z)` lines in `application_000.log` give a rough position (no facing) |
 | Keys, plant/marker items, required gear, PMC spawns | tarkov.dev quest and map data (`neededKeys`, `requiredKeys`, `items`, `markerItem`, `usingWeapon`, `wearing`, `spawns`) |
 | Quests, zones, item spots, extracts | [tarkov.dev](https://tarkov.dev) static JSON (`json.tarkov.dev/{pve,regular}/…`), cached in `%APPDATA%\Tarkov Quest Map\cache` |
 | Map art and projection | tarkov.dev's `maps.json` and SVG/tile maps |
+| Story chapters, quests tarkov.dev lacks | `src/data/storyChapters.json` and `src/data/extraTasks.json`, built by `node scripts/build-extra-data.js` from TarkovTracker's tarkov-data-overlay (vendored in `scripts/data-sources`) and quest pages on the wiki (`scripts/extra-quests.json`) |
+| Pictures and story guide text | The quest's or chapter's page on the [Escape from Tarkov Wiki](https://escapefromtarkov.fandom.com), through its MediaWiki API, cached for a week |
 
 Every past log session is read at startup. After that, the newest session is tailed once per second. Quest events are also saved to `%APPDATA%\Tarkov Quest Map\progress.json`, so your progress survives if EFT cleans up old logs.
 
@@ -83,6 +88,8 @@ npm test
 ## Credits
 
 - Quest, map and position data plus map art: [tarkov.dev](https://tarkov.dev) / [the-hideout](https://github.com/the-hideout). Map projection code is adapted from [the-hideout/tarkov-dev](https://github.com/the-hideout/tarkov-dev) (MIT), and `src/data/maps.json` is a fallback copy of their map config.
+- Story chapters and quests tarkov.dev lacks: TarkovTracker's [tarkov-data-overlay](https://github.com/miwidot/stammtisch-tracker-overlay) (MIT, Copyright (c) 2026 TarkovTracker.org; see `scripts/data-sources/tarkov-data-overlay`).
+- Pictures, story guide text and event quest details: the [Escape from Tarkov Wiki](https://escapefromtarkov.fandom.com) (CC BY-SA). The app shows them from the wiki with a link back; no wiki text or pictures are stored in this repository except the short objective lists of the quests in `src/data/extraTasks.json`.
 - The log formats were learned by reading [the-hideout/TarkovMonitor](https://github.com/the-hideout/TarkovMonitor) (GPL-3.0). No code was copied from it.
 - Maps rendered with [Leaflet](https://leafletjs.com) (BSD-2).
 

@@ -2,7 +2,9 @@
 // Works out each quest's status from log events + manual overrides + the quest prerequisite graph.
 //
 // Statuses: 'completed' | 'started' | 'failed' | 'available' | 'locked'
-// Sources:  'log' (seen in game logs), 'manual' (set by you), 'inferred' (a later quest needed it), 'computed'
+// Sources:  'log' (seen in game logs), 'manual' (set by you), 'inferred' (a later quest needed it), 'computed',
+//           'event' (a past event quest you never took: no longer given out, so it stays locked),
+//           'eventEnded' (a past event quest you started but the event ended first)
 
 const LOG_STATUS = { started: 'started', finished: 'completed', failed: 'failed' };
 
@@ -20,6 +22,11 @@ function computeTaskStates(tasks, logEvents, manual = {}, opts = {}) {
   for (const e of sorted) {
     if (!byId.has(e.taskId)) continue;
     state[e.taskId] = { status: LOG_STATUS[e.status], source: 'log', time: e.time };
+  }
+  // An event quest you started but didn't finish before the event ended can't be finished any more,
+  // so it isn't "active". (A mark you set by hand still wins, below.)
+  for (const [id, s] of Object.entries(state)) {
+    if (s.status === 'started' && byId.get(id).extra?.historical) state[id] = { status: 'locked', source: 'eventEnded', time: s.time };
   }
 
   // A status you set by hand wins, unless the game logged something for that quest after you set
@@ -71,6 +78,10 @@ function computeTaskStates(tasks, logEvents, manual = {}, opts = {}) {
 
   for (const t of tasks) {
     if (state[t.id]) continue;
+    if (t.extra?.historical) {
+      state[t.id] = { status: 'locked', source: 'event' };
+      continue;
+    }
     let ok = t.taskRequirements.every(meets);
     if (ok && opts.level && t.minPlayerLevel > opts.level) ok = false;
     if (ok && opts.faction && t.factionName && t.factionName !== 'Any' && t.factionName !== opts.faction) ok = false;

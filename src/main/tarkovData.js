@@ -10,6 +10,8 @@ const { keyCatalog } = require('./keyCatalog');
 const JSON_BASE = 'https://json.tarkov.dev';
 const MAPS_CONFIG_URL = 'https://raw.githubusercontent.com/the-hideout/tarkov-dev/main/src/data/maps.json';
 const BUNDLED_MAPS_CONFIG = path.join(__dirname, '..', 'data', 'maps.json');
+// Quests tarkov.dev doesn't serve (new and event quests); see scripts/build-extra-data.js
+const EXTRA_TASKS = path.join(__dirname, '..', 'data', 'extraTasks.json');
 const MAX_AGE_MS = 6 * 60 * 60 * 1000;
 const SVG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const USER_AGENT = 'TarkovQuestMap/0.1 (personal desktop app)';
@@ -90,11 +92,20 @@ class TarkovData {
       itemsEn: itemsEn.json,
       barters: barters.json,
       mapsConfig,
+      extraTasks: this.extraTasks(),
     });
     model.fetchedAt = Math.min(tasks.fetchedAt, maps.fetchedAt);
     model.stale = [tasks, maps].some((r) => r.stale);
     this.models.set(dataMode, model);
     return model;
+  }
+
+  extraTasks() {
+    try {
+      return (this.extra ||= JSON.parse(fs.readFileSync(EXTRA_TASKS, 'utf8')));
+    } catch {
+      return null;
+    }
   }
 
   /** Ammo, weapons and attachments with where to get them (see armoryData.js). */
@@ -131,12 +142,14 @@ class TarkovData {
   }
 }
 
-function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn, items: itemsJson, itemsEn, barters, mapsConfig }) {
+function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn, items: itemsJson, itemsEn, barters, mapsConfig, extraTasks }) {
   const tTask = (k) => tasksEn?.data?.[k] ?? k;
   const tMap = (k) => mapsEn?.data?.[k] ?? k;
   const tTrader = (k) => tradersEn?.data?.[k] ?? k;
   const tItem = (k) => itemsEn?.data?.[k] ?? null;
-  const items = tasks.data.questItems || {};
+  const items = { ...(extraTasks?.questItems || {}), ...(tasks.data.questItems || {}) };
+  // tarkov.dev's quests, plus the ones it doesn't have yet (only ids it lacks, so its data always wins)
+  const rawTasks = [...Object.values(tasks.data.tasks), ...(extraTasks?.tasks || []).filter((t) => !tasks.data.tasks[t.id])];
 
   // Only items quests reference (keys, markers, plant items, required weapons/gear) go to the UI.
   const allItems = itemsJson?.data?.items || {};
@@ -293,7 +306,7 @@ function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn
     if (itemRefs[id]) itemRefs[id].sources = sources;
   }
   // Keys tab: which map each key belongs to, where it spawns, which quests give or need it
-  const keys = keyCatalog({ keyIds, maps: Object.values(maps.data.maps).filter((m) => mapById[m.id]), tasks: Object.values(tasks.data.tasks), nameOf: (id) => itemRefs[id]?.name });
+  const keys = keyCatalog({ keyIds, maps: Object.values(maps.data.maps).filter((m) => mapById[m.id]), tasks: rawTasks, nameOf: (id) => itemRefs[id]?.name });
 
   // Trader offers and barters that a quest unlocks, from both the quest rewards and the item data.
   const unlocksByTask = {};
@@ -303,7 +316,7 @@ function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn
     if (list.some((u) => u.id === itemId && u.kind === kind)) return;
     list.push({ id: ref(itemId), trader: traderById[traderId]?.name || traderId || '', level: level || 1, kind });
   };
-  for (const t of Object.values(tasks.data.tasks)) {
+  for (const t of rawTasks) {
     for (const u of t.finishRewards?.offerUnlock || []) addUnlock(t.id, u.item, u.trader, u.level, 'buy');
   }
   for (const it of Object.values(allItems)) {
@@ -313,17 +326,19 @@ function buildModel({ dataMode, tasks, tasksEn, maps, mapsEn, traders, tradersEn
 
   const zone = (z) => ({ id: z.id, map: z.map, position: z.position, outline: z.outline, top: z.top, bottom: z.bottom });
 
-  const taskList = Object.values(tasks.data.tasks).map((t) => ({
+  const taskList = rawTasks.map((t) => ({
     id: t.id,
     name: tTask(t.name),
     normalizedName: t.normalizedName,
     trader: traderById[t.trader] || { id: t.trader, name: t.trader },
     mapId: t.map || null,
-    minPlayerLevel: t.minPlayerLevel || 0,
+    minPlayerLevel: t.minPlayerLevel || 1,
     kappaRequired: !!t.kappaRequired,
     lightkeeperRequired: !!t.lightkeeperRequired,
     factionName: t.factionName || 'Any',
     wikiLink: t.wikiLink || null,
+    // not from tarkov.dev: { source: 'overlay'|'wiki', event?, historical? (a past event, no longer given out) }
+    extra: t.extra || null,
     taskRequirements: (t.taskRequirements || []).map((r) => ({ task: r.task, status: r.status || [] })),
     neededKeys: (t.neededKeys || []).map((nk) => ({ map: nk.map, keys: refList(nk.keys) })),
     image: t.taskImageLink || null,

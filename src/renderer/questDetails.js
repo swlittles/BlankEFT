@@ -1,5 +1,5 @@
 'use strict';
-/* global S, escapeHtml, taskState, statusChip, markComplete, unlockInfo, unlockBadges, keyIcon */
+/* global S, escapeHtml, taskState, statusChip, markComplete, unlockInfo, unlockBadges, keyIcon, extraTag */
 // "Details" panel for a quest: pictures from its wiki page, quest items, items to hand over, keys and rewards.
 
 const OBJ_ITEM_LABEL = {
@@ -90,7 +90,7 @@ function openQuestDetails(taskId) {
   el.innerHTML = `<div class="modal-card" role="dialog" aria-label="${escapeHtml(t.name)}">
     <header>
       <div>
-        <h2>${escapeHtml(t.name)}${keyIcon(t)} ${t.kappaRequired ? '<span class="tag" title="Required for Kappa">Kappa</span>' : ''}${t.lightkeeperRequired ? ' <span class="tag">Lightkeeper</span>' : ''} ${unlockBadges(t)}</h2>
+        <h2>${escapeHtml(t.name)}${extraTag(t)}${keyIcon(t)} ${t.kappaRequired ? '<span class="tag" title="Required for Kappa">Kappa</span>' : ''}${t.lightkeeperRequired ? ' <span class="tag">Lightkeeper</span>' : ''} ${unlockBadges(t)}</h2>
         <div class="muted">${escapeHtml(t.trader.name)} · level ${t.minPlayerLevel}${t.mapId ? ` · ${escapeHtml(S.mapById.get(t.mapId)?.name || '')}` : ''}${t.factionName && t.factionName !== 'Any' ? ` · ${escapeHtml(t.factionName)} only` : ''} ${statusChip(st)}</div>
       </div>
       <button class="close" data-close title="Close (Esc)">✕</button>

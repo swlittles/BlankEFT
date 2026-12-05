@@ -41,6 +41,7 @@ function emptyProfile() {
     manualAt: {}, // taskId -> when you set it by hand
     objectivesDone: {},
     plans: {},
+    story: {}, // story chapter id -> 'completed'|'started'|'none', set by hand
     prestiges: [],
     prestigeManual: null,
     ignorePrestige: false,

@@ -4,12 +4,14 @@ const fs = require('fs');
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const { Store } = require('./store');
 const { TarkovData } = require('./tarkovData');
-const { LogWatcher } = require('./logWatcher');
+const { LogWatcher, folderTime } = require('./logWatcher');
 const { findLogsDir, findScreenshotsDir } = require('./eftPaths');
 const { computeTaskStates } = require('./questState');
 const { dataModeFor, parseScreenshotName } = require('./logParser');
 const { initUpdater } = require('./updater');
 const { WikiImages } = require('./wikiImages');
+const { StoryScanner, storyProgress } = require('./storyLog');
+const STORY = require('../data/storyChapters.json');
 
 const MODES = ['pve', 'regular', 'pvpseason'];
 const MODE_LABELS = { pve: 'PvE', regular: 'PvP', pvpseason: 'PvP Season' };
@@ -20,6 +22,7 @@ let data;
 let wiki;
 let watcher = null;
 let screenshotWatcher = null;
+let storyScanner = null;
 
 // Live state shared with the UI
 const live = {
@@ -33,6 +36,7 @@ const live = {
   position: null, // { x, y, z, yaw, time, map }
   logError: null,
   dataError: null,
+  storyScans: [], // story chapter warnings per log session (see storyLog.js)
 };
 
 function viewMode() {
@@ -87,6 +91,31 @@ async function applyMapEvent(ev, { quiet = false } = {}) {
   if (!quiet) pushState();
 }
 
+// ---------------------------------------------------------------- story chapters
+// Re-read the output logs for story hints (only sessions whose logs changed are read again).
+let storyTimer = null;
+let storyScanning = false;
+function scanStorySoon(delay = 3000) {
+  clearTimeout(storyTimer);
+  storyTimer = setTimeout(async () => {
+    if (!live.logsDir || !storyScanner) return;
+    if (storyScanning) return scanStorySoon(5000);
+    storyScanning = true;
+    try {
+      live.storyScans = await storyScanner.scan(live.logsDir, live.sessions);
+      pushState();
+    } catch {
+      /* hints only */
+    } finally {
+      storyScanning = false;
+    }
+  }, delay);
+}
+
+function storyState(mode) {
+  return { ...storyProgress(STORY.chapters, live.storyScans, mode), manual: store.profile(mode).story || {}, scanned: live.storyScans.length > 0 };
+}
+
 // ---------------------------------------------------------------- log watching
 async function startWatching({ deep = true } = {}) {
   clearTimeout(startWatching.retry);
@@ -118,9 +147,11 @@ async function startWatching({ deep = true } = {}) {
     if (live.raid.status !== 'menu' && events.length && events[events.length - 1].folder !== newestFolder) live.raid.status = 'menu';
     if (live.raid.status === 'unknown') live.raid.status = 'menu';
     pushState();
+    scanStorySoon(0);
   });
-  watcher.on('session', ({ mode, fresh }) => {
+  watcher.on('session', ({ name, mode, fresh }) => {
     if (mode) live.gameMode = mode;
+    if (!live.sessions.some((s) => s.name === name)) live.sessions.push({ name, time: folderTime(name), mode });
     // the game was restarted: whatever raid the old session was in is over
     if (fresh && live.raid.status !== 'menu') {
       live.raid.status = 'menu';
@@ -132,6 +163,8 @@ async function startWatching({ deep = true } = {}) {
   watcher.on('event', async (ev) => {
     if (ev.type === 'mode') {
       live.gameMode = ev.mode;
+      const session = live.sessions.find((s) => s.name === ev.folder);
+      if (session && !session.mode) session.mode = ev.mode;
       pushState();
     } else if (ev.type === 'logPosition') {
       // The game logs your position now and then (sprint/overweight checks). No facing direction.
@@ -158,6 +191,8 @@ async function startWatching({ deep = true } = {}) {
         send('toast', { kind: 'task', status: ev.status, taskId: ev.taskId, mode: ev.mode });
       }
     } else {
+      // the game writes the story warnings when your profile loads (at login and after each raid)
+      if (ev.type === 'menu' || ev.type === 'raidEnded') scanStorySoon(5000);
       await applyMapEvent(ev);
     }
   });
@@ -278,6 +313,7 @@ async function buildState() {
     profile: profileSummary(mode),
     objectivesDone: store.profile(mode).objectivesDone,
     plans: store.profile(mode).plans,
+    story: storyState(mode),
     builds: store.data.builds || {},
     taskStates,
   };
@@ -318,6 +354,18 @@ function registerIpc() {
         p.manual[taskId] = status;
         p.manualAt[taskId] = Date.now();
       }
+    });
+    pushState();
+  });
+
+  ipcMain.handle('story:chapters', () => STORY.chapters);
+  // a story chapter's status, set by hand: 'completed' | 'started' | 'none' (not started); null = automatic
+  ipcMain.handle('story:set', (_e, { chapterId, status }) => {
+    if (!STORY.chapters.some((c) => c.id === chapterId)) return;
+    store.updateProfile(viewMode(), (p) => {
+      p.story = p.story || {};
+      if (['completed', 'started', 'none'].includes(status)) p.story[chapterId] = status;
+      else delete p.story[chapterId];
     });
     pushState();
   });
@@ -421,6 +469,7 @@ function registerIpc() {
         p.manualAt = {};
         p.objectivesDone = {};
         p.plans = {};
+        p.story = {};
         if (resetPrestige) p.prestigeManual = { level: 0, time: when };
       });
     }
@@ -432,6 +481,7 @@ function registerIpc() {
       p.manual = {};
       p.manualAt = {};
       p.objectivesDone = {};
+      p.story = {};
     });
     pushState();
   });
@@ -544,6 +594,7 @@ app.whenReady().then(async () => {
   };
   data = new TarkovData(path.join(app.getPath('userData'), 'cache'));
   wiki = new WikiImages(path.join(app.getPath('userData'), 'cache'));
+  storyScanner = new StoryScanner(path.join(app.getPath('userData'), 'cache', 'story-scan.json'));
   registerIpc();
   createWindow();
   initUpdater(send, () => store.flush());
