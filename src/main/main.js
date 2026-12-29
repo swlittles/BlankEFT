@@ -7,7 +7,8 @@ const { TarkovData } = require('./tarkovData');
 const { LogWatcher, folderTime } = require('./logWatcher');
 const { findLogsDir, findScreenshotsDir } = require('./eftPaths');
 const { computeTaskStates } = require('./questState');
-const { dataModeFor, parseScreenshotName } = require('./logParser');
+const { dataModeFor } = require('./logParser');
+const { watchScreenshots } = require('./screenshotWatcher');
 const { initUpdater } = require('./updater');
 const { WikiImages } = require('./wikiImages');
 const { StoryScanner, storyProgress } = require('./storyLog');
@@ -217,12 +218,16 @@ function startScreenshotWatcher() {
     return;
   }
   try {
-    screenshotWatcher = fs.watch(live.screenshotsDir, (event, filename) => {
-      if (!filename || !/\.png$/i.test(filename)) return;
-      const p = parseScreenshotName(filename);
-      if (!p || !live.raid.map) return;
-      live.position = { ...p, time: Date.now(), map: live.raid.map, source: 'screenshot' };
-      send('position', live.position);
+    screenshotWatcher = watchScreenshots(live.screenshotsDir, {
+      onShot: (p) => {
+        if (!live.raid.map) return;
+        live.position = { ...p, time: Date.now(), map: live.raid.map, source: 'screenshot' };
+        send('position', live.position);
+      },
+      onGone: () => {
+        startScreenshotWatcher(); // looks for the folder again every minute
+        pushState();
+      },
     });
   } catch {
     screenshotWatcher = null;
@@ -307,6 +312,7 @@ async function buildState() {
     screenshotsDir: live.screenshotsDir,
     logError: live.logError,
     saveError: live.saveError || null,
+    recovered: store.recovered,
     dataError: live.dataError,
     sessions: { total: live.sessions.length, byMode: sessionCounts, first: live.sessions[0]?.time || null },
     settings: store.settings,
@@ -335,7 +341,10 @@ function registerIpc() {
   ipcMain.handle('data:get', async (_e, { mode, force } = {}) => {
     const model = await data.load(dataModeFor(mode || viewMode()), { force: !!force });
     const { mapById, ...rest } = model;
-    if (force) pushState();
+    if (force) {
+      data.armories?.clear(); // ammo, parts and prices come from the same download
+      pushState();
+    }
     return rest;
   });
 
@@ -450,7 +459,12 @@ function registerIpc() {
     store.updateProfile(viewMode(), (p) => {
       for (const k of allowed) if (k in patch) p[k] = patch[k];
       if ('since' in patch) p.sinceReason = patch.since ? 'date' : null;
+      if ('since' in patch && !patch.since && p.beforeWipe) {
+        p.prestigeManual = p.beforeWipe.prestigeManual; // undoing a wipe brings the prestige level back too
+        p.beforeWipe = null;
+      }
       if ('prestigeLevel' in patch) {
+        p.beforeWipe = null; // you've set it since: that's the one to keep
         const level = Number(patch.prestigeLevel);
         p.prestigeManual = Number.isInteger(level) && level >= 0 && level <= MAX_PRESTIGE ? { level, time: Date.now() } : null;
       }
@@ -470,7 +484,10 @@ function registerIpc() {
         p.objectivesDone = {};
         p.plans = {};
         p.story = {};
-        if (resetPrestige) p.prestigeManual = { level: 0, time: when };
+        if (resetPrestige) {
+          p.beforeWipe = p.beforeWipe || { prestigeManual: p.prestigeManual || null };
+          p.prestigeManual = { level: 0, time: when };
+        }
       });
     }
     pushState();

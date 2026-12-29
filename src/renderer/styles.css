@@ -475,6 +475,9 @@ ol.route li .icon-btn:hover { color: #9fe07a; }
 /* Quests in the raid plan: whole card goes blue so it stands out from the rest */
 .quest-card.in-plan { background: #1b2a3a; border-color: #3d8bfd; border-left: 3px solid #3d8bfd; box-shadow: 0 0 0 1px rgba(61, 139, 253, 0.35), 0 0 12px rgba(61, 139, 253, 0.18); }
 .quest-card.in-plan .qc-name { color: #cfe3ff; }
+/* route stop numbers before the quest's name: same look as the numbered badges on the map */
+.qc-nums { display: flex; flex-wrap: wrap; flex: none; gap: 3px; max-width: 66px; align-self: flex-start; }
+.qc-nums span { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; font: 700 11px var(--font); color: #111; background: #f6e7bd; border: 2px solid #111; }
 .plan-chip { margin-left: auto; margin-right: 6px; padding: 1px 7px; border-radius: 10px; background: #3d8bfd; color: #fff; font-size: 11px; font-weight: 600; white-space: nowrap; }
 .quest-card.in-plan button.planned { background: #3d8bfd; border-color: #3d8bfd; color: #fff; }
 

@@ -4,6 +4,16 @@ const assert = require('node:assert');
 const { splitEntries, interpretEntry, parseScreenshotName, normalizeMode } = require('../src/main/logParser');
 const { computeTaskStates } = require('../src/main/questState');
 
+test('a quest set to "Not started" by hand keeps that mark next to its computed status', () => {
+  const tasks = [{ id: 'a', taskRequirements: [] }, { id: 'b', taskRequirements: [] }];
+  const s = computeTaskStates(tasks, [{ taskId: 'a', status: 'started', time: 1 }], { a: 'none' });
+  assert.deepStrictEqual(s.a, { status: 'available', source: 'computed', manual: 'none' });
+  assert.strictEqual(s.b.manual, undefined);
+  // the game logging the quest later overrides the mark
+  const later = computeTaskStates(tasks, [{ taskId: 'a', status: 'started', time: 9 }], { a: 'none' }, { manualAt: { a: 5 } });
+  assert.deepStrictEqual(later.a, { status: 'started', source: 'log', time: 9 });
+});
+
 const APP_LOG = [
   '2026-11-04 23:30:47.384|1.3.0.1.48558|Info|application|Session mode: Pve',
   '2026-11-04 23:42:40.204|1.3.0.1.48558|Info|application|scene preset path:maps/sandbox_preset.bundle rcid:sandbox.scenespreset.asset',

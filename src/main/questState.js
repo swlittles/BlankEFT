@@ -5,6 +5,8 @@
 // Sources:  'log' (seen in game logs), 'manual' (set by you), 'inferred' (a later quest needed it), 'computed',
 //           'event' (a past event quest you never took: no longer given out, so it stays locked),
 //           'eventEnded' (a past event quest you started but the event ended first)
+// A quest you set to "Not started" gets its computed status plus manual: 'none', so the UI can show
+// (and undo) your choice.
 
 const LOG_STATUS = { started: 'started', finished: 'completed', failed: 'failed' };
 
@@ -87,6 +89,7 @@ function computeTaskStates(tasks, logEvents, manual = {}, opts = {}) {
     if (ok && opts.faction && t.factionName && t.factionName !== 'Any' && t.factionName !== opts.faction) ok = false;
     state[t.id] = { status: ok ? 'available' : 'locked', source: 'computed' };
   }
+  for (const id of manualNone) if (state[id]) state[id].manual = 'none';
   return state;
 }
 

@@ -20,7 +20,8 @@ function traderLevelForPlayer(trader, playerLevel) {
 function bestSource(sources, ctx) {
   if (!sources || !sources.length) return { ok: false, source: null, why: 'Not sold anywhere (loot only)' };
   const rank = { trader: 0, barter: 1, flea: 2 };
-  const sorted = [...sources].sort((a, b) => rank[a.kind] - rank[b.kind] || (a.level || 0) - (b.level || 0) || (a.price || 0) - (b.price || 0));
+  const rub = (s) => s.priceRUB ?? s.price ?? 0; // compare in roubles: traders price in different currencies
+  const sorted = [...sources].sort((a, b) => rank[a.kind] - rank[b.kind] || (a.level || 0) - (b.level || 0) || rub(a) - rub(b));
   if (ctx.unlimited) return { ok: true, source: sorted[0], why: '' };
   let lastWhy = '';
   for (const s of sorted) {

@@ -47,6 +47,7 @@ function emptyProfile() {
     ignorePrestige: false,
     since: null,
     sinceReason: null,
+    beforeWipe: null, // { prestigeManual } from before a wipe reset it, for Undo wipe
     level: null,
     faction: null,
   };
@@ -57,18 +58,53 @@ class Store {
     this.file = path.join(dir, 'progress.json');
     fs.mkdirSync(dir, { recursive: true });
     this.data = structuredClone(DEFAULTS);
-    try {
-      const loaded = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    this.recovered = null; // 'backup' | 'empty' when progress.json turned out to be damaged
+    const loaded = this.load(dir);
+    if (loaded) {
       this.data = { ...this.data, ...loaded, settings: { ...DEFAULTS.settings, ...(loaded.settings || {}) } };
       if ((loaded.version || 1) < 2) {
         // v2: PvE is the default view instead of following the game
         if (!this.data.settings.viewMode) this.data.settings.viewMode = 'pve';
         this.data.version = 2;
       }
-    } catch {
-      /* first run */
     }
     this.timer = null;
+  }
+
+  /**
+   * Reads progress.json, keeping a copy of the last good one (progress.bak.json). A damaged file (a
+   * crash or power cut mid-save) is set aside as progress.damaged.json and the copy is used instead.
+   */
+  load(dir) {
+    const read = (file) => {
+      const json = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (!json || typeof json !== 'object') throw new Error('not a progress file');
+      return json;
+    };
+    const copy = (from, to) => {
+      try {
+        fs.copyFileSync(from, to);
+      } catch {
+        /* best effort */
+      }
+    };
+    const backup = path.join(dir, 'progress.bak.json');
+    try {
+      const loaded = read(this.file);
+      copy(this.file, backup);
+      return loaded;
+    } catch (err) {
+      if (err.code === 'ENOENT') return null; // first run
+    }
+    copy(this.file, path.join(dir, 'progress.damaged.json'));
+    try {
+      const loaded = read(backup);
+      this.recovered = 'backup';
+      return loaded;
+    } catch {
+      this.recovered = 'empty';
+      return null;
+    }
   }
 
   profile(mode) {
@@ -83,7 +119,6 @@ class Store {
     this.save();
   }
 
-  /** Remember a task event from the logs (kept even after EFT deletes old logs). */
   /** Remember a prestige seen in the logs. Returns true if it is new. */
   addPrestige(mode, time) {
     const p = this.data.profiles[mode] || (this.data.profiles[mode] = emptyProfile());
@@ -96,6 +131,7 @@ class Store {
     return true;
   }
 
+  /** Remember a task event from the logs (kept even after EFT deletes old logs). */
   addLogEvent(mode, ev) {
     const p = this.data.profiles[mode] || (this.data.profiles[mode] = emptyProfile());
     const key = `${ev.taskId}|${ev.status}|${ev.time}`;

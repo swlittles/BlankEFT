@@ -149,6 +149,17 @@ function planRoute(tasks, mapId, opts = {}) {
   };
 }
 
+/** Which numbered stops belong to each quest: Map taskId -> [1-based stop numbers], in route order. */
+function stopNumbers(stops) {
+  const out = new Map();
+  (stops || []).forEach((s, i) => {
+    if (!s.task) return; // Scav-run stops are loot spots, not quests
+    if (!out.has(s.task.id)) out.set(s.task.id, []);
+    out.get(s.task.id).push(i + 1);
+  });
+  return out;
+}
+
 /**
  * What to bring into the raid for the planned quests.
  * Every requirement is a list of alternatives (any one of them works).
@@ -208,6 +219,6 @@ function nearestSpawn(spawns, p) {
   return best ? { spawn: best, distance: bestD } : null;
 }
 
-const Planner = { planRoute, buildLoadout, nearestSpawn, objectiveRelevant, objectivePoints, exitTarget };
+const Planner = { planRoute, stopNumbers, buildLoadout, nearestSpawn, objectiveRelevant, objectivePoints, exitTarget };
 if (typeof module !== 'undefined' && module.exports) module.exports = Planner;
 if (typeof window !== 'undefined') window.Planner = Planner;

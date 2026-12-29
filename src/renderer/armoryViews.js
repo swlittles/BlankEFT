@@ -1,5 +1,5 @@
 'use strict';
-/* global Armory, escapeHtml, S, toast */
+/* global Armory, escapeHtml, S, toast, keepPlace, redrawAfterTyping, renderArmoryView */
 // Ammo chart and Gunsmith screens.
 
 const AV = {
@@ -17,6 +17,13 @@ const RIFLE = new Set(['Assault rifle', 'Assault carbine', 'Marksman rifle', 'Sn
 const PISTOL = new Set(['Handgun', 'SMG', 'Revolver']);
 const SKIP_CATEGORIES = new Set(['Grenade launcher', 'Rocket Launcher']);
 
+/** Forget the loaded data (after "Refresh quest data"), so the next look at Ammo / Gunsmith loads it again. */
+function resetArmory() {
+  AV.armory = null;
+  AV.loading = null;
+  buildCache.clear();
+}
+
 async function ensureArmory(force) {
   const mode = S.state.dataMode;
   if (AV.armory && AV.dataMode === mode && !force) return AV.armory;
@@ -29,6 +36,8 @@ async function ensureArmory(force) {
       AV.ammoById = Object.fromEntries(a.ammo.map((x) => [x.id, x]));
       return a;
     });
+    // a failed download must not be remembered, or the tab could never load until a restart
+    AV.loading.catch(() => (AV.loading = null));
   }
   return AV.loading;
 }
@@ -77,13 +86,17 @@ function wireProgressPanel(root) {
     const t = e.target;
     const p = S.state.profile;
     if (t.dataset.trader) window.tqm.setProfile({ traderLevels: { ...(p.traderLevels || {}), [t.dataset.trader]: Number(t.value) } });
-    if (t.dataset.prog === 'level') window.tqm.setProfile({ level: t.value ? Number(t.value) : null });
+    if (t.dataset.prog === 'level') {
+      window.tqm.setProfile({ level: t.value ? Number(t.value) : null });
+      t.blur(); // done typing: the redraw with the new level can go ahead
+    }
     if (t.dataset.prog === 'useFlea') window.tqm.setProfile({ useFlea: t.checked });
     if (t.dataset.prog === 'useBarters') window.tqm.setProfile({ useBarters: t.checked });
   });
   root.addEventListener('click', (e) => {
     if (e.target.dataset?.prog === 'resetTraders') window.tqm.setProfile({ traderLevels: {} });
   });
+  root.addEventListener('focusout', () => redrawAfterTyping(root, renderArmoryView));
 }
 
 function money(price, cur = 'RUB') {
@@ -141,6 +154,11 @@ const AMMO_COLS = [
 ];
 
 function renderAmmo() {
+  const st = AV.ammo;
+  keepPlace($('#view-ammo'), () => JSON.stringify([st.caliber, st.weaponId, st.search, st.sort, st.dir]), drawAmmo);
+}
+
+function drawAmmo() {
   const el = $('#view-ammo');
   if (!AV.armory) {
     el.innerHTML = '<p class="muted pad">Loading ammo data…</p>';
@@ -152,8 +170,8 @@ function renderAmmo() {
   const weapon = st.weaponId ? AV.armory.weapons.find((w) => w.id === st.weaponId) : null;
   const q = st.search.trim().toLowerCase();
   let rows = AV.armory.ammo.filter((a) => {
-    if (weapon) return weapon.allowedAmmo.includes(a.id);
-    if (st.caliber && a.caliber !== st.caliber) return false;
+    if (weapon && !weapon.allowedAmmo.includes(a.id)) return false;
+    if (!weapon && st.caliber && a.caliber !== st.caliber) return false;
     if (q && !a.name.toLowerCase().includes(q)) return false;
     return true;
   });
@@ -287,6 +305,10 @@ function statCell(label, value, compare, lowerBetter) {
 }
 
 function renderGuns() {
+  keepPlace($('#view-guns'), () => String(AV.guns.weaponId), drawGuns);
+}
+
+function drawGuns() {
   const el = $('#view-guns');
   if (!AV.armory) {
     el.innerHTML = '<p class="muted pad">Loading weapon data…</p>';
@@ -454,6 +476,12 @@ async function buildAction(act) {
     else {
       const tree = st.shownTree;
       st.active = await window.tqm.saveBuild(w.id, { name, goal: st.goal, tree });
+      // the saved list only arrives with the next state update: add it now, or the redraw below
+      // wouldn't find the new build and would fall back to the computed one
+      const list = S.state.builds?.[w.id] || [];
+      if (st.active && !list.some((b) => b.id === st.active)) {
+        S.state.builds = { ...S.state.builds, [w.id]: [...list, { id: st.active, name, goal: st.goal, tree, updatedAt: Date.now() }] };
+      }
       st.tree = tree;
       st.dirty = false;
     }
@@ -542,4 +570,4 @@ function wireGuns() {
   });
 }
 
-window.ArmoryViews = { ensureArmory, renderAmmo, renderGuns, wireAmmo, wireGuns };
+window.ArmoryViews = { ensureArmory, resetArmory, renderAmmo, renderGuns, wireAmmo, wireGuns };

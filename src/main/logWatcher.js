@@ -45,6 +45,19 @@ function listWatchedFiles(folderPath) {
   }
 }
 
+/** Current size of every watched log in a folder: Map file -> bytes. */
+function fileSizes(folderPath) {
+  const out = new Map();
+  for (const file of listWatchedFiles(folderPath)) {
+    try {
+      out.set(file, fs.statSync(file).size);
+    } catch {
+      /* gone */
+    }
+  }
+  return out;
+}
+
 function readRange(file, start, end) {
   const len = end - start;
   if (len <= 0) return '';
@@ -101,6 +114,10 @@ class LogWatcher extends EventEmitter {
 
   start() {
     const folders = listFolders(this.logsDir);
+    // Where live tailing starts: sizes from before the history read, so lines the game writes while
+    // we're reading aren't skipped. (A line read twice is harmless: quest events are de-duplicated.)
+    const newest = folders[folders.length - 1];
+    const sizes = newest ? fileSizes(path.join(this.logsDir, newest)) : null;
     const history = [];
     const sessions = [];
     for (const name of folders) {
@@ -109,8 +126,7 @@ class LogWatcher extends EventEmitter {
       history.push(...events);
     }
     this.emit('history', { events: history, sessions });
-    const newest = folders[folders.length - 1];
-    if (newest) this.attachLive(newest, true);
+    if (newest) this.attachLive(newest, sizes);
     this.timer = setInterval(() => this.poll(), this.pollMs);
   }
 
@@ -119,21 +135,13 @@ class LogWatcher extends EventEmitter {
     this.timer = null;
   }
 
-  /** Start tailing a folder. If `atEnd`, existing content was already read as history. */
-  attachLive(name, atEnd) {
+  /** Start tailing a folder. `sizes` (file -> bytes) says how much was already read as history, if any. */
+  attachLive(name, sizes = null) {
     const folderPath = path.join(this.logsDir, name);
     this.live = { name, path: folderPath, mode: null, files: new Map() };
-    if (atEnd) this.live.mode = this.readFolder(name).mode;
-    for (const file of listWatchedFiles(folderPath)) {
-      let size = 0;
-      try {
-        size = fs.statSync(file).size;
-      } catch {
-        /* ignore */
-      }
-      this.live.files.set(file, { offset: atEnd ? size : 0, rest: '', idlePolls: 0 });
-    }
-    this.emit('session', { name, mode: this.live.mode, fresh: !atEnd });
+    if (sizes) this.live.mode = this.readFolder(name).mode;
+    for (const file of listWatchedFiles(folderPath)) this.live.files.set(file, { offset: sizes?.get(file) || 0, rest: '', idlePolls: 0 });
+    this.emit('session', { name, mode: this.live.mode, fresh: !sizes });
   }
 
   poll() {
@@ -143,7 +151,7 @@ class LogWatcher extends EventEmitter {
       if (newest && (!this.live || folderTime(newest) > folderTime(this.live.name))) {
         // Game was restarted: drain the old session, then follow the new one from the start.
         if (this.live) this.pollFiles(true);
-        this.attachLive(newest, false);
+        this.attachLive(newest);
       }
       if (!this.live) return;
       for (const file of listWatchedFiles(this.live.path)) {

@@ -58,7 +58,7 @@ function buildArmory({ dataMode, items, itemsEn, barters, traders, tradersEn }) 
   const sources = (it) => {
     const out = [];
     for (const b of it.buyFromTrader || []) {
-      out.push({ kind: 'trader', trader: b.trader, level: b.minTraderLevel || 1, taskUnlock: b.taskUnlock || null, price: b.priceRUB ?? b.price, currency: b.currency });
+      out.push({ kind: 'trader', trader: b.trader, level: b.minTraderLevel || 1, taskUnlock: b.taskUnlock || null, price: b.price ?? b.priceRUB, priceRUB: b.priceRUB ?? b.price, currency: b.currency });
     }
     out.push(...(bartersByItem[it.id] || []));
     const fleaPrice = it.avg24hPrice || it.lastLowPrice;

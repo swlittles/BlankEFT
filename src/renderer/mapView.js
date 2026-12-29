@@ -116,6 +116,7 @@ class MapView {
     this.floorLayer = null;
     this.svgRoot = null;
     this.lootSig = null;
+    this.openPopupKey = null;
     this.walk = null; // walking-path grid for this map, built on first use
     this.lastRoute = null;
     if (!display) return;
@@ -133,17 +134,31 @@ class MapView {
       renderer: L.svg({ padding: 0.5 }),
     });
     this.map = map;
+    map.on('popupopen', (e) => (this.openPopupKey = e.popup._source?.options.popKey || null));
+    map.on('popupclose', () => (this.openPopupKey = null));
     const bounds = getBounds(display.bounds);
-    map.setMaxBounds(scaledBounds(display.bounds, 1.5));
+    const maxBounds = scaledBounds(display.bounds, 1.5);
+    const visible = map.getSize().x > 0 && map.getSize().y > 0;
+    if (visible) map.setMaxBounds(maxBounds);
     map.fitBounds(bounds);
     // map labels grow as you zoom in, like on tarkov.dev
-    const fitZoom = map.getZoom();
+    let fitZoom = map.getZoom();
     const scaleLabels = () => {
       const px = Math.max(7, Math.min(40, 11 * Math.pow(2, (map.getZoom() - fitZoom) * 0.8)));
       this.el.style.setProperty('--label-px', `${px.toFixed(1)}px`);
     };
     map.on('zoom', scaleLabels);
     scaleLabels();
+    // Opened while the map is hidden (another tab is showing): there's no size to fit to yet, so
+    // resized() fits it once there is. (Max bounds wait too: with no size, Leaflet would start
+    // panning back inside them and drag the map off centre.)
+    const fit = () => {
+      map.fitBounds(bounds, { animate: false });
+      map.setMaxBounds(maxBounds);
+      fitZoom = map.getZoom();
+      scaleLabels();
+    };
+    this.pendingFit = visible ? null : fit;
     // map art sits below quest outlines/markers no matter when it finishes loading
     map.createPane('art').style.zIndex = 250;
     map.createPane('floorArt').style.zIndex = 260;
@@ -182,13 +197,7 @@ class MapView {
         this.handlers.error?.(`Map image failed to load: ${err.message || err}`);
       }
     } else if (display.tilePath) {
-      L.tileLayer(display.tilePath, {
-        tileSize: display.tileSize || 256,
-        bounds,
-        maxNativeZoom: display.maxZoom,
-        maxZoom,
-        className: 'map-art',
-      }).addTo(map);
+      this.tileLayer(display.tilePath, { className: 'map-art' }).addTo(map);
     }
 
     for (const label of display.labels || []) {
@@ -205,6 +214,54 @@ class MapView {
       }).addTo(map);
     }
 
+  }
+
+  /** Redraw markers, then open the popup you were reading again if its marker is still there. */
+  keepPopup(draw) {
+    const key = this.openPopupKey;
+    draw();
+    if (!key || !this.map || this.openPopupKey === key) return;
+    for (const group of [this.markerLayer, this.extractLayer, this.lockLayer]) {
+      const m = group.getLayers().find((l) => l.options.popKey === key);
+      if (!m) continue;
+      const opts = m.getPopup().options;
+      opts.autoPan = false; // you haven't asked the map to move
+      m.openPopup();
+      opts.autoPan = true;
+      return;
+    }
+  }
+
+  /** The map's box on screen changed size (or it just became visible). */
+  resized() {
+    if (!this.map) return;
+    this.map.invalidateSize({ pan: false });
+    const size = this.map.getSize();
+    if (!this.pendingFit || !size.x || !size.y) return;
+    this.pendingFit();
+    this.pendingFit = null;
+  }
+
+  /** Image tiles for the current map. Says so once if none of them load, instead of leaving a blank map. */
+  tileLayer(url, opts) {
+    const layer = L.tileLayer(url, {
+      tileSize: this.display.tileSize || 256,
+      bounds: getBounds(this.display.bounds),
+      maxNativeZoom: this.display.maxZoom,
+      maxZoom: this.map.getMaxZoom(),
+      ...opts,
+    });
+    let loaded = 0;
+    let failed = 0;
+    let told = false;
+    layer.on('tileload', () => loaded++);
+    layer.on('tileerror', () => failed++); // a few are normal: tarkov.dev leaves out empty tiles
+    layer.on('load', () => {
+      if (loaded || !failed || told) return;
+      told = true;
+      this.handlers.error?.(`Map image failed to load from ${new URL(url).hostname}. Check your connection, then pick the map again.`);
+    });
+    return layer;
   }
 
   floorFor(item) {
@@ -228,14 +285,7 @@ class MapView {
       for (const g of this.svgRoot.querySelectorAll(':scope > .base-layer')) g.classList.toggle('dimmed', !!layer);
     }
     if (layer?.tilePath) {
-      this.floorLayer = L.tileLayer(layer.tilePath, {
-        tileSize: this.display.tileSize || 256,
-        bounds: getBounds(this.display.bounds),
-        maxNativeZoom: this.display.maxZoom,
-        maxZoom: this.map.getMaxZoom(),
-        className: 'floor-tiles',
-        pane: 'floorArt',
-      }).addTo(this.map);
+      this.floorLayer = this.tileLayer(layer.tilePath, { className: 'floor-tiles', pane: 'floorArt' }).addTo(this.map);
     } else if (layer?.svgPath) {
       try {
         const inner = sanitizeSvg(await window.tqm.getSvg(layer.svgPath));
@@ -289,7 +339,7 @@ class MapView {
         iconAnchor: [11, 11],
         popupAnchor: [0, -10],
       });
-      const marker = L.marker(pos(e.item.position), { icon, riseOnHover: true, floor, outlineLayer, taskId: e.task.id });
+      const marker = L.marker(pos(e.item.position), { icon, riseOnHover: true, floor, outlineLayer, taskId: e.task.id, popKey: `quest|${e.task.id}|${e.objective.id}|${pos(e.item.position)}` });
       marker.bindTooltip(`${escapeHtml(e.task.name)}<br><span class="tt-sub">${escapeHtml(e.questItem?.name || e.objective.description)}</span>`, {
         direction: 'top',
         offset: [0, -10],
@@ -337,6 +387,7 @@ class MapView {
         keyboard: false,
         riseOnHover: true,
         floor: this.floorFor(ex),
+        popKey: `extract|${faction}|${ex.name}|${pos(ex.position)}`,
       });
       this.extractMarkers.push(m);
       m.bindTooltip(
@@ -375,6 +426,7 @@ class MapView {
         }),
         riseOnHover: true,
         floor,
+        popKey: `lock|${e.lock.key}|${pos(e.lock.position)}`,
       });
       const tip = `<b>${escapeHtml(e.key?.name || 'Unknown key')}</b><br><span class="tt-sub">${e.lock.type === 'trunk' ? 'Car trunk' : 'Locked door'}${e.lock.needsPower ? ' · needs power' : ''}${floor ? ` · ${escapeHtml(floor)}` : ''}${e.questNames.length ? ' · needed for a quest' : ''}</span>`;
       m.bindTooltip(tip, { direction: 'top', offset: [0, -10], className: 'quest-tooltip' });
@@ -663,7 +715,7 @@ class MapView {
     const b = L.latLngBounds(markers.map((m) => m.getLatLng()));
     this.map.flyToBounds(b.pad(0.6), { maxZoom: Math.min(this.map.getMaxZoom(), (this.display.maxZoom || 5) + 0.5), duration: 0.6 });
     if (markers[0].options.floor !== this.floor) this.handlers.floorChange?.(markers[0].options.floor);
-    setTimeout(() => markers[0].openPopup(), 650);
+    setTimeout(() => this.markerIndex.get(taskId)?.[0]?.openPopup(), 650); // (markers may have been redrawn meanwhile)
     return true;
   }
 

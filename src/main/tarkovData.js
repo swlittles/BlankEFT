@@ -36,14 +36,14 @@ class TarkovData {
   /** Fetch with on-disk cache. Uses a fresh cache, else network, else a stale cache. */
   async cachedJson(url, name, { force = false } = {}) {
     const file = this.cachePath(name);
-    let stat = null;
+    let cachedAt = null;
+    // (a cache file cut short by a crash or full disk doesn't parse: it counts as not cached)
+    const readCache = () => JSON.parse(fs.readFileSync(file, 'utf8'));
     try {
-      stat = fs.statSync(file);
+      cachedAt = fs.statSync(file).mtimeMs;
+      if (!force && Date.now() - cachedAt < MAX_AGE_MS) return { json: readCache(), fetchedAt: cachedAt, stale: false };
     } catch {
-      /* not cached */
-    }
-    if (stat && !force && Date.now() - stat.mtimeMs < MAX_AGE_MS) {
-      return { json: JSON.parse(fs.readFileSync(file, 'utf8')), fetchedAt: stat.mtimeMs, stale: false };
+      cachedAt = null;
     }
     try {
       const text = await this.fetchText(url);
@@ -51,8 +51,12 @@ class TarkovData {
       fs.writeFileSync(file, text);
       return { json, fetchedAt: Date.now(), stale: false };
     } catch (err) {
-      if (stat) return { json: JSON.parse(fs.readFileSync(file, 'utf8')), fetchedAt: stat.mtimeMs, stale: true, error: String(err.message || err) };
-      throw err;
+      if (cachedAt === null) throw err;
+      try {
+        return { json: readCache(), fetchedAt: cachedAt, stale: true, error: String(err.message || err) };
+      } catch {
+        throw err;
+      }
     }
   }
 
@@ -122,7 +126,7 @@ class TarkovData {
   /** Map SVG text, cached on disk. Only tarkov.dev hosts are allowed. */
   async svg(url) {
     const u = new URL(url);
-    if (!['assets.tarkov.dev', 'raw.githubusercontent.com'].includes(u.hostname)) throw new Error('Blocked SVG host');
+    if (u.protocol !== 'https:' || !(u.hostname.endsWith('.tarkov.dev') || u.hostname === 'raw.githubusercontent.com')) throw new Error('Blocked SVG host');
     const file = path.join(this.cacheDir, 'svg', path.basename(u.pathname).replace(/[^a-z0-9_.-]/gi, '_'));
     let stat = null;
     try {

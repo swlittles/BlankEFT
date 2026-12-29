@@ -56,6 +56,27 @@ test('reads history, then tails live writes and follows a restarted game', async
   }
 });
 
+test('lines written while the history is being read are not lost', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tqm-logs-'));
+  const folder = path.join(dir, 'log_2026.11.16_10-00-00_1.3.0.2.48779');
+  fs.mkdirSync(folder);
+  const app = path.join(folder, '2026.11.16_10-00-00_1.3.0.2.48779 application_000.log');
+  fs.writeFileSync(app, line('10:00:01.000', 'application', 'Session mode: Pve'));
+  const w = new LogWatcher(dir, { pollMs: 30 });
+  const live = [];
+  w.on('history', () => fs.appendFileSync(app, line('10:05:00.000', 'application', 'scene preset path:maps/icebreaker.bundle rcid:x')));
+  w.on('event', (e) => live.push(e));
+  w.start();
+  try {
+    await sleep(250);
+    assert.deepStrictEqual(live.map((e) => e.scenePath), ['maps/icebreaker.bundle']);
+    assert.strictEqual(live[0].mode, 'pve');
+  } finally {
+    w.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('log folders with a one-digit hour are found and ordered by time', () => {
   const { listFolders, folderTime } = require('../src/main/logWatcher');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tqm-logs-'));
