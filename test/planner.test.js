@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { planRoute, buildLoadout, nearestSpawn, exitTarget } = require('../src/renderer/planner');
+const { planRoute, stopNumbers, stepNumbers, mergePlans, buildLoadout, nearestSpawn, exitTarget } = require('../src/renderer/planner');
 
 const M = 'map1';
 const obj = (id, extra = {}) => ({ id, type: 'visit', description: id, maps: [M], zones: [], possibleLocations: [], items: [], useAny: [], requiredKeys: [], usingWeapon: [], usingWeaponMods: [], wearing: [], ...extra });
@@ -17,6 +17,19 @@ test('route visits stops nearest-first from the start and ends near the extract'
   assert.deepStrictEqual(r.stops.map((s) => s.objective.id), ['near', 'mid', 'far']);
   assert.strictEqual(r.length, 120);
   assert.deepStrictEqual(r.anywhere.map((a) => a.objective.id), ['kill']);
+});
+
+test('stop numbers per quest match the numbered route, with every stop of a multi-stop quest', () => {
+  const tasks = [
+    { id: 't1', name: 'Two stops', objectives: [obj('far', { zones: [zoneAt(100, 0)] }), obj('near', { zones: [zoneAt(10, 0)] })] },
+    { id: 't2', name: 'Middle', objectives: [obj('mid', { zones: [zoneAt(50, 0)] })] },
+    { id: 't3', name: 'No spot', objectives: [obj('kill', { type: 'shoot' })] },
+  ];
+  const { stops } = planRoute(tasks, M, { start: { x: 0, z: 0 } });
+  const nums = stopNumbers(stops);
+  assert.deepStrictEqual([...stepNumbers(stops)], [['near', 1], ['mid', 2], ['far', 3]]); // and which step is which
+  assert.deepStrictEqual([...nums], [['t1', [1, 3]], ['t2', [2]]]);
+  assert.strictEqual(stopNumbers([{ hotspot: {}, point: {} }]).size, 0); // Scav-run stops aren't quests
 });
 
 test('objective with several candidate spots uses the closest one; done objectives are skipped', () => {
@@ -82,4 +95,11 @@ test('extract objectives: pinned to the named exit or transit, or to your chosen
   r = planRoute(tasks, M, { start: { x: 0, z: 0 }, end: { x: 100, z: 0 }, map });
   assert.deepStrictEqual(r.stops.map((s) => s.objective.id), ['named', 'transit', 'any']);
   assert.deepStrictEqual(r.stops[2].point.position, { x: 100, z: 0 });
+});
+
+test('plans made for two versions of a map are joined into one', () => {
+  const day = { type: 'pmc', tasks: ['a', 'b'], start: null, extract: 'Gate 3', scav: null };
+  const night = { type: 'scav', tasks: ['b', 'c'], start: { x: 1, z: 2 }, extract: 'Cellars', scav: { size: 'long' } };
+  assert.deepStrictEqual(mergePlans(day, night), { type: 'pmc', tasks: ['a', 'b', 'c'], start: { x: 1, z: 2 }, extract: 'Gate 3', scav: { size: 'long' } });
+  assert.strictEqual(mergePlans(undefined, night), night);
 });

@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('tqm', {
   resetManual: () => ipcRenderer.invoke('profile:resetManual'),
   wipe: (modes, time, resetPrestige) => ipcRenderer.invoke('profile:wipe', { modes, time, resetPrestige }),
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  setCompact: (on) => ipcRenderer.invoke('window:compact', !!on),
   pickFolder: (kind) => ipcRenderer.invoke('folder:pick', kind),
   openLink: (url) => ipcRenderer.invoke('link:open', url),
   getUpdate: () => ipcRenderer.invoke('update:get'),
@@ -24,7 +25,7 @@ contextBridge.exposeInMainWorld('tqm', {
   storyChapters: () => ipcRenderer.invoke('story:chapters'),
   setStory: (chapterId, status) => ipcRenderer.invoke('story:set', { chapterId, status }),
   on: (channel, fn) => {
-    if (!['state', 'position', 'toast', 'update'].includes(channel)) return;
+    if (!['state', 'position', 'toast', 'update', 'data'].includes(channel)) return;
     ipcRenderer.on(channel, (_e, payload) => fn(payload));
   },
 });

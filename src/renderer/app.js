@@ -16,6 +16,8 @@ const S = {
   mapById: new Map(),
   looted: new Map(), // mapId -> Set of hotspot ids looted this raid (Scav runs)
   lastRaidStatus: null,
+  myFloor: undefined, // the floor you were on at your last position (null = ground)
+  compact: false, // showing the small always-on-top window
 };
 
 const mapView = new MapView($('#map'), {
@@ -33,11 +35,27 @@ const mapView = new MapView($('#map'), {
     const el = document.getElementById('route-len');
     if (el) el.innerHTML = routeLenText(currentRoute());
   },
-  floorChange: (floor) => {
-    $('#floor-select').value = floor || '';
-    mapView.setFloor(floor);
-  },
+  floorChange: showFloor,
 });
+
+function showFloor(floor) {
+  for (const sel of ['#floor-select', '#compact-floor']) $(sel).value = floor || '';
+  return mapView.setFloor(floor);
+}
+
+/**
+ * Show the floor you're on. A screenshot always does; the rough positions from the game log come at
+ * any moment, so those only do when you've changed floor (you may be looking at another one).
+ */
+function followFloor(p) {
+  if (!p || p.map !== S.mapId || !S.state.settings.followFloor || !mapView.floors.length) return;
+  const floor = mapView.floorAt(p);
+  const moved = floor !== S.myFloor;
+  S.myFloor = floor;
+  if (floor !== mapView.floor && (moved || p.source !== 'log')) showFloor(floor);
+}
+
+const inRaid = () => ['inRaid', 'loading'].includes(S.state.raid?.status);
 
 // ------------------------------------------------------------------ redrawing without losing your place
 /**
@@ -85,6 +103,8 @@ async function loadData(force) {
     S.dataMode = S.data.dataMode;
     S.taskById = new Map(S.data.tasks.map((t) => [t.id, t]));
     S.mapById = new Map(S.data.maps.map((m) => [m.id, m]));
+    hotspotCache.clear();
+    mapView.lootSig = null; // the loot layer is drawn again
     S.loadFailed = false;
     return true;
   } catch (err) {
@@ -116,14 +136,34 @@ async function selectMap(mapId) {
     if (!mapId) return;
   }
   S.mapId = mapId;
+  S.myFloor = undefined;
   $('#map-select').value = mapId;
   const apiMap = S.mapById.get(mapId);
   await mapView.show(apiMap, displayFor(mapId));
   renderFloors();
+  if (inRaid()) followFloor(S.state.position);
   renderMarkers();
   renderPosition();
   renderHere();
   renderPlan();
+  renderCompact();
+}
+
+/** New quest data came in while the app was open: use it without moving the map or your place in a list. */
+async function onNewData({ modes }) {
+  if (!S.data || !modes.includes(S.dataMode)) return; // the other mode's data is loaded when you switch
+  const art = () => JSON.stringify(displayFor(S.mapId));
+  const before = art();
+  if (!(await loadData())) return;
+  if (art() !== before) await selectMap(S.mapId);
+  renderAll();
+  if (!AV.armory) return;
+  try {
+    await ArmoryViews.ensureArmory({ renew: true });
+    renderArmoryView();
+  } catch {
+    /* the prices from before stay */
+  }
 }
 
 function taskState(id) {
@@ -131,8 +171,17 @@ function taskState(id) {
 }
 
 // ------------------------------------------------------------------ raid plan
+/** Versions of one map (Factory and Night Factory, Ground Zero and 21+…) share a plan, kept under the first. */
+function planKey(mapId) {
+  const base = baseMap(mapId);
+  return S.data?.maps.find((m) => m.normalizedName === base)?.id || mapId;
+}
+
+/** The other versions of this map. */
+const otherVersions = (mapId = S.mapId) => selectableMaps().filter((m) => m.id !== mapId && planKey(m.id) === planKey(mapId));
+
 function getPlan(mapId = S.mapId) {
-  const p = S.state?.plans?.[mapId];
+  const p = S.state?.plans?.[planKey(mapId)];
   return { type: p?.type === 'scav' ? 'scav' : 'pmc', tasks: p?.tasks || [], start: p?.start || null, extract: p?.extract || null, scav: p?.scav || null };
 }
 
@@ -194,8 +243,9 @@ function lootedSet(mapId = S.mapId) {
 
 function savePlan(patch) {
   const plan = { ...getPlan(), ...patch };
-  S.state.plans = { ...(S.state.plans || {}), [S.mapId]: plan }; // optimistic
-  return window.tqm.setPlan(S.mapId, plan);
+  const key = planKey(S.mapId);
+  S.state.plans = { ...(S.state.plans || {}), [key]: plan }; // optimistic
+  return window.tqm.setPlan(key, plan);
 }
 
 function togglePlanned(taskId) {
@@ -207,16 +257,31 @@ function togglePlanned(taskId) {
 
 const isFinished = (id) => ['completed', 'failed'].includes(S.state.taskStates?.[id]?.status);
 
-function plannedTasks() {
-  return getPlan()
+/** The version of this map a planned quest is for, when it isn't this one (Night Sweep is only on Night Factory). */
+const onlyOnVersion = (t) => (taskOnMap(t, S.mapId) ? null : otherVersions().find((m) => taskOnMap(t, m.id)) || null);
+
+const allPlanned = () =>
+  getPlan()
     .tasks.filter((id) => !isFinished(id))
     .map((id) => S.taskById.get(id))
     .filter(Boolean);
-}
 
-// Quests you hand in (or fail) drop out of every map's raid plan on their own.
-function prunePlans() {
+/** Quests in the plan that you can do on the map you're looking at. */
+const plannedTasks = () => allPlanned().filter((t) => !onlyOnVersion(t));
+
+function tidyPlans() {
   if (!S.data || !S.state?.plans) return;
+  // plans made for a map's other version before the versions shared one
+  for (const mapId of Object.keys(S.state.plans)) {
+    const key = planKey(mapId);
+    if (key === mapId) continue;
+    const { [mapId]: other, ...rest } = S.state.plans;
+    const merged = Planner.mergePlans(rest[key], other);
+    S.state.plans = { ...rest, [key]: merged };
+    window.tqm.setPlan(key, merged);
+    window.tqm.setPlan(mapId, null);
+  }
+  // quests you hand in (or fail) drop out of every map's raid plan on their own
   for (const mapId of Object.keys(S.state.plans)) {
     const plan = getPlan(mapId);
     const tasks = plan.tasks.filter((id) => !isFinished(id));
@@ -232,9 +297,8 @@ function prunePlans() {
 function routeStart() {
   const plan = getPlan();
   const p = S.state.position && S.state.position.map === S.mapId ? S.state.position : null;
-  const inRaid = ['inRaid', 'loading'].includes(S.state.raid?.status);
   const when = p ? new Date(p.time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
-  if (p && inRaid) return { position: p, label: `You, from ${p.source === 'log' ? 'the game log' : 'your screenshot'} at ${when}`, live: true };
+  if (p && inRaid()) return { position: p, label: `You, from ${p.source === 'log' ? 'the game log' : 'your screenshot'} at ${when}`, live: true };
   const chosen = isScav(plan) ? scavPlan(plan).start : plan.start;
   if (chosen) return { position: chosen, label: chosen.label || 'Start' };
   if (p) return { position: p, label: `Your last position (${when})` };
@@ -282,6 +346,22 @@ function scavRoute(plan, map) {
   };
 }
 
+/** Which markers the map shows: your choice, but a compact window with a plan always shows the plan. */
+function shownFilter() {
+  if (S.compact && (isScav() || plannedTasks().length)) return 'plan';
+  return S.state.settings.markerFilter;
+}
+
+/** Take the map to a numbered stop, on its floor. */
+function showStop(n) {
+  const point = currentRoute()?.stops[n - 1]?.point;
+  if (!point) return;
+  mapView.flyTo(point.position);
+  mapView.ping(point.position);
+  const floor = mapView.floorFor(point.item?.position ? point.item : point);
+  if (floor !== mapView.floor) showFloor(floor);
+}
+
 function filterAllows(status) {
   const f = S.state.settings.markerFilter;
   if (status === 'started') return true;
@@ -321,7 +401,7 @@ function anyLocation(t, mapId) {
 function markerEntries(mapId) {
   const out = [];
   const done = S.state.objectivesDone || {};
-  const planOnly = S.state.settings.markerFilter === 'plan';
+  const planOnly = shownFilter() === 'plan';
   const planned = new Set(isScav(getPlan(mapId)) ? [] : getPlan(mapId).tasks);
   for (const task of S.data.tasks) {
     const state = taskState(task.id);
@@ -401,10 +481,14 @@ function applySidebar() {
   f.title = fc ? 'Show map filters' : 'Hide map filters';
 }
 
+const groundName = () => mapView.display?.layerLabel || 'Ground';
+
 function renderFloors() {
   const floors = mapView.floors;
   $('#floor-ctl').hidden = floors.length === 0;
-  $('#floor-select').innerHTML = [`<option value="">${escapeHtml(mapView.display?.layerLabel || 'Ground')}</option>`, ...floors.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`)].join('');
+  $('#floor-select').innerHTML = [`<option value="">${escapeHtml(groundName())}</option>`, ...floors.map((f) => `<option value="${escapeHtml(f)}">${escapeHtml(f)}</option>`)].join('');
+  $('#compact-floor').hidden = floors.length === 0;
+  $('#compact-floor').innerHTML = $('#floor-select').innerHTML;
 }
 
 function renderMarkers() {
@@ -424,7 +508,7 @@ function drawMarkers() {
   renderLoot(map);
   mapView.setBosses(bossSpots(map), !!S.state.settings.showBosses);
   mapView.setLocks(lockEntries(S.mapId), !!S.state.settings.showLocks);
-  mapView.setRoute(S.state.settings.markerFilter === 'plan' ? currentRoute() : null, { walk: !!S.state.settings.walkPaths });
+  mapView.setRoute(shownFilter() === 'plan' ? currentRoute() : null, { walk: !!S.state.settings.walkPaths });
 }
 
 // Boss spots. A few of tarkov.dev's boss zones come without coordinates (Dorms and New Gas on
@@ -452,7 +536,7 @@ const LOOT_PANEL_LABEL = { weapons: 'Weapon boxes', ammo: 'Ammo boxes', bodies: 
 
 function renderLoot(map) {
   if (!map) return;
-  const scavRun = isScav() && S.state.settings.markerFilter === 'plan';
+  const scavRun = isScav() && shownFilter() === 'plan';
   const cats = scavRun ? scavPlan().cats : S.state.settings.showLoot ? S.state.settings.lootCats || [] : [];
   const sig = `${S.dataMode}|${map.id}|${[...cats].sort().join(',')}`;
   if (mapView.lootSig !== sig) {
@@ -485,7 +569,7 @@ function renderPosition() {
   if (p && p.map === S.mapId) {
     mapView.setPosition(p);
     chip.hidden = false;
-    chip.textContent = `You · ${p.source === 'log' ? 'from game log' : 'screenshot'} ${new Date(p.time).toLocaleTimeString()}`;
+    chip.textContent = `You · ${p.source === 'log' ? 'from game log' : 'screenshot'} ${new Date(p.time).toLocaleTimeString()}${mapView.floors.length ? ` · ${mapView.floorAt(p) || groundName()}` : ''}`;
   } else {
     mapView.setPosition(null);
     chip.hidden = true;
@@ -503,13 +587,14 @@ const manualChoice = (state) => (state.source === 'manual' ? state.status : stat
  * A quest card: name (click to zoom the map to it), key icon, the steps on this map with tick boxes,
  * and Plan / Details / Wiki / Mark Complete buttons. Used by This map and the Raid plan.
  * stops: the quest's stop numbers on the planned route, shown before its name.
+ * steps: Map objective id -> stop number, shown before each step. Clicking a number shows that stop.
  */
-function questCardHtml(t, status, { inPlan = false, stops = [] } = {}) {
+function questCardHtml(t, status, { inPlan = false, stops = [], steps = new Map() } = {}) {
   const done = S.state.objectivesDone || {};
   let html = '';
   const objs = t.objectives.filter((o) => objectiveOnMap(o, S.mapId));
   const hasMarkers = objs.some((o) => objectiveHasMarker(o, S.mapId));
-  const nums = stops.length ? `<span class="qc-nums" title="Stop${stops.length > 1 ? 's' : ''} ${stops.join(', ')} on your raid route">${stops.map((n) => `<span>${n}</span>`).join('')}</span>` : '';
+  const nums = stops.length ? `<span class="qc-nums">${stops.map(stopButton).join('')}</span>` : '';
   html += `<div class="quest-card status-${status}${inPlan ? ' in-plan' : ''}" data-task="${t.id}">
     <div class="qc-head">
       ${nums}<button class="link qc-name" data-act="focus" ${hasMarkers ? '' : 'disabled title="No map markers for this quest"'}>${escapeHtml(t.name)}</button>${extraTag(t)}${keyIcon(t)}
@@ -520,7 +605,7 @@ function questCardHtml(t, status, { inPlan = false, stops = [] } = {}) {
     <ul class="objectives">${objs
       .map((o) => {
         const located = objectiveHasMarker(o, S.mapId);
-        return `<li class="${done[o.id] ? 'done' : ''}"><label><input type="checkbox" data-obj="${o.id}" ${done[o.id] ? 'checked' : ''}/> <span>${escapeHtml(o.description)}${o.optional ? ' <em>(optional)</em>' : ''}</span>${located ? '<span class="has-marker" title="Has map marker">◆</span>' : ''}</label></li>`;
+        return `<li class="${done[o.id] ? 'done' : ''}" data-step="${o.id}"><label><input type="checkbox" data-obj="${o.id}" ${done[o.id] ? 'checked' : ''}/> ${steps.has(o.id) ? stopButton(steps.get(o.id)) : ''}<span>${escapeHtml(o.description)}${o.optional ? ' <em>(optional)</em>' : ''}</span>${located ? '<span class="has-marker" title="Has map marker">◆</span>' : ''}</label></li>`;
       })
       .join('')}</ul>
     <div class="qc-actions">
@@ -533,6 +618,16 @@ function questCardHtml(t, status, { inPlan = false, stops = [] } = {}) {
     </div>
   </div>`;
   return html;
+}
+
+const stopButton = (n) => `<button class="stop-num" data-act="stop" data-n="${n}" title="Stop ${n} on your raid route: show it on the map">${n}</button>`;
+
+/** For questCardHtml: the numbers of each quest's stops and steps, the same as the badges on the map. */
+function planNumbers(route) {
+  const stops = route && !route.scav ? route.stops : [];
+  const byTask = Planner.stopNumbers(stops);
+  const steps = Planner.stepNumbers(stops);
+  return (t) => ({ stops: byTask.get(t.id), steps });
 }
 
 function renderHere() {
@@ -561,9 +656,8 @@ function renderHere() {
   let html = `<div class="here-head"><h2>${escapeHtml(map.name)}</h2><span class="muted small">${q ? `${found} quest${found === 1 ? '' : 's'} found` : `${markerCount} marker${markerCount === 1 ? '' : 's'} shown`}</span></div>`;
   const plan = getPlan();
   const planIds = new Set(plan.tasks);
-  // the same numbers as the route badges on the map
-  const stopNums = isScav(plan) || !plan.tasks.length ? new Map() : Planner.stopNumbers(currentRoute().stops);
-  const cardOpts = (t) => ({ inPlan: planIds.has(t.id), stops: stopNums.get(t.id) });
+  const numbers = planNumbers(plan.tasks.length ? currentRoute() : null);
+  const cardOpts = (t) => ({ inPlan: planIds.has(t.id), ...numbers(t) });
   if (q && !found) html += `<p class="muted">No quests on ${escapeHtml(map.name)} match “${escapeHtml(q)}”.</p>`;
   for (const [status, tasks] of Object.entries(groups)) {
     if (q && !tasks.length) continue;
@@ -798,17 +892,18 @@ function renderQuestList() {
       const mapName = t.mapId ? S.mapById.get(t.mapId)?.name : '';
       return `<div class="quest-row" data-task="${t.id}">
         <div class="qr-main">
-          <div class="qr-name"><a href="#" data-details title="Show pictures, items and rewards">${escapeHtml(t.name)}</a>${extraTag(t)}${keyIcon(t)}${t.kappaRequired ? ' <span class="tag" title="Required for Kappa">K</span>' : ''} ${unlockBadges(t)}</div>
+          <div class="qr-name"><a href="#" data-details title="Show pictures, items and rewards">${escapeHtml(t.name)}</a>${extraTag(t)}${keyIcon(t)}${t.kappaRequired ? ' <span class="tag" title="Required for Kappa">K</span>' : ''}</div>
           <div class="qr-sub muted small">${escapeHtml(t.trader.name)} · lvl ${t.minPlayerLevel}${mapName ? ` · ${escapeHtml(mapName)}` : ''}${completedWhen(st)}</div>
+          ${unlockBadges(t)}
         </div>
-        ${statusChip(st)}
+        <div class="qr-status">${statusChip(st)}
         <select data-act="set" title="Override the detected status">
           <option value="auto" ${manual(st) === 'auto' ? 'selected' : ''}>Auto</option>
           <option value="completed" ${manual(st) === 'completed' ? 'selected' : ''}>Completed</option>
           <option value="started" ${manual(st) === 'started' ? 'selected' : ''}>Active</option>
           <option value="failed" ${manual(st) === 'failed' ? 'selected' : ''}>Failed</option>
           <option value="none" ${manual(st) === 'none' ? 'selected' : ''}>Not started</option>
-        </select>
+        </select></div>
       </div>`;
     })
     .join('');
@@ -884,6 +979,7 @@ function drawSettings() {
       </select>
     </label>
     <label class="row check"><input type="checkbox" id="set-follow" ${st.settings.followRaidMap ? 'checked' : ''}/> Switch the map automatically when you load into a raid</label>
+    <label class="row check"><input type="checkbox" id="set-follow-floor" ${st.settings.followFloor ? 'checked' : ''}/> Switch to the floor you're on when you take a screenshot</label>
 
     <h3>Game files</h3>
     <div class="kv"><span>Logs folder</span><code>${escapeHtml(st.logsDir || 'not found')}</code></div>
@@ -894,7 +990,7 @@ function drawSettings() {
     <p class="muted small">Tip: press your in-game screenshot key during a raid and your position and facing show up on the map.</p>
 
     <h3>Data</h3>
-    <p class="muted small">Quests, maps and positions come from <a href="#" data-link="https://tarkov.dev">tarkov.dev</a> (${escapeHtml(S.dataMode || '')} data)${st.dataError ? ` — <span class="err">${escapeHtml(st.dataError)}</span>` : ''}.</p>
+    <p class="muted small">Quests, maps and positions come from <a href="#" data-link="https://tarkov.dev">tarkov.dev</a> (${escapeHtml(S.dataMode || '')} data)${st.dataError ? ` — <span class="err">${escapeHtml(st.dataError)}</span>` : ''}.${S.data?.fetchedAt ? ` Last updated ${escapeHtml(new Date(S.data.fetchedAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}. It updates by itself every 6 hours, but not during a raid.` : ''}</p>
     <p class="muted small">Story chapters and quests tarkov.dev doesn't have yet come from TarkovTracker's <a href="#" data-link="https://github.com/miwidot/stammtisch-tracker-overlay">tarkov-data-overlay</a> (MIT) and the <a href="#" data-link="https://escapefromtarkov.fandom.com">Escape from Tarkov Wiki</a>, which also supplies the pictures (CC BY-SA).</p>
     <button id="refresh-data">Refresh quest data</button>
     <button id="reset-manual" class="danger">Clear my manual changes</button>
@@ -954,6 +1050,7 @@ function renderAll() {
   renderPosition();
   renderHere();
   renderPlan();
+  renderCompact();
   renderQuestList();
   renderSettings();
 }
@@ -961,9 +1058,9 @@ function renderAll() {
 // ------------------------------------------------------------------ raid plan tab
 /** "About N m …" for a route: the walking path's length when Walking paths is on and it's drawn. */
 function routeLenText(route) {
-  const walk = S.state.settings.walkPaths && S.state.settings.markerFilter === 'plan' ? mapView.walkMeters : null;
+  const walk = S.state.settings.walkPaths && shownFilter() === 'plan' ? mapView.walkMeters : null;
   if (walk != null) return `🥾 About ${walk} m walking (${route.length} m in straight lines). Paths follow the map's roads and avoid water, fences, rocks and danger zones; inside buildings they're rough.`;
-  if (S.state.settings.walkPaths && S.state.settings.markerFilter === 'plan' && mapView.walk?.status === 'none') return `About ${route.length} m in straight lines (no walking paths on this map: it has no vector map art).`;
+  if (S.state.settings.walkPaths && shownFilter() === 'plan' && mapView.walk?.status === 'none') return `About ${route.length} m in straight lines (no walking paths on this map: it has no vector map art).`;
   return `About ${route.length} m in straight lines. Real paths around walls and buildings will be longer.`;
 }
 
@@ -988,8 +1085,18 @@ function setPlanHtml(el, plan, html) {
   if (open) el.querySelector('.plan-pick').open = true;
 }
 
+/** Under the title: which other versions of the map use this plan too. */
+const sharedNote = () => {
+  const others = otherVersions().map((m) => escapeHtml(m.name));
+  return others.length ? `<p class="muted small shared-note">Also used for ${others.join(' and ')}.</p>` : '';
+};
+
+/** The extract you picked isn't on this version of the map. */
+const extractNote = (name, map) =>
+  name && !map.extracts.some((e) => e.name === name) ? `<div class="small muted">Your extract, ${escapeHtml(name)}, isn't on ${escapeHtml(map.name)}. Pick one here to change it.</div>` : '';
+
 function planTypeSeg(plan) {
-  return `<div class="seg plan-type" title="Plan a PMC raid around your quests, or a Scav run around loot">
+  return sharedNote() + `<div class="seg plan-type" title="Plan a PMC raid around your quests, or a Scav run around loot">
     <button data-plan-type="pmc" class="${isScav(plan) ? '' : 'active'}">PMC raid</button>
     <button data-plan-type="scav" class="${isScav(plan) ? 'active' : ''}">Scav run</button>
   </div>`;
@@ -1033,7 +1140,7 @@ function renderScavPlan(el, map, plan) {
     <div><span class="badge end">E</span>
       <select id="plan-extract"><option value="">No extract chosen</option>${extracts
         .map((e) => `<option value="${escapeHtml(e.name)}" ${sp.extract === e.name ? 'selected' : ''}>${escapeHtml(e.name)}${e.faction === 'shared' ? ' (shared)' : ''}</option>`)
-        .join('')}</select>
+        .join('')}</select>${extractNote(sp.extract, map)}
     </div>
   </div>
   <div class="scav-size"><span class="muted small">Route</span><div class="seg">${sizes}</div>${sp.picks ? '<button id="scav-auto" class="small-btn" title="Throw away your picks and let the app choose the stops">↺ Pick for me</button>' : ''}</div>
@@ -1089,17 +1196,24 @@ function renderPlan() {
   const extracts = map.extracts.filter((e) => e.faction !== 'scav');
   const pos = S.state.position && S.state.position.map === S.mapId ? S.state.position : null;
   const near = pos ? Planner.nearestSpawn(map.pmcSpawns, pos) : null;
+  const numbers = planNumbers(route);
+  const elsewhere = allPlanned()
+    .map((t) => ({ t, on: onlyOnVersion(t) }))
+    .filter((x) => x.on)
+    .map(({ t, on }) => `<li><b>${escapeHtml(t.name)}</b> <span class="muted">only on ${escapeHtml(on.name)}</span> <button class="icon-btn" data-unplan="${t.id}" title="Remove from the raid plan">✕</button></li>`)
+    .join('');
+  const elsewhereHtml = elsewhere ? `<h4>Planned, but not on this version of the map</h4><ul class="anywhere">${elsewhere}</ul>` : '';
 
   let html = `<div class="here-head"><h2>Raid plan · ${escapeHtml(map.name)}</h2>${plan.tasks.length ? '<button id="plan-clear" class="small-btn">Clear</button>' : ''}</div>
   ${planTypeSeg(plan)}
-  <details class="plan-pick" ${plan.tasks.length ? '' : 'open'}>
-    <summary>Quests for this raid <span class="count">${plan.tasks.length} selected</span></summary>
+  <details class="plan-pick" ${tasks.length ? '' : 'open'}>
+    <summary>Quests for this raid <span class="count">${tasks.length} selected</span></summary>
     <h4 class="status-started">Active</h4>${pick(options.started)}
     <h4 class="status-available">Available</h4>${pick(options.available)}
   </details>`;
 
-  if (!plan.tasks.length) {
-    setPlanHtml(el, plan, html + '<p class="muted">Tick the quests you want to do this raid. The map then shows only those quests, the route between them, and what to bring.</p>');
+  if (!tasks.length) {
+    setPlanHtml(el, plan, html + elsewhereHtml + '<p class="muted">Tick the quests you want to do this raid. The map then shows only those quests, the route between them, and what to bring.</p>');
     return;
   }
 
@@ -1115,18 +1229,19 @@ function renderPlan() {
     <div><span class="badge end">E</span>
       <select id="plan-extract"><option value="">No extract chosen</option>${extracts
         .map((e) => `<option value="${escapeHtml(e.name)}" ${plan.extract === e.name ? 'selected' : ''}>${escapeHtml(e.name)}${e.faction === 'shared' ? ' (shared)' : ''}</option>`)
-        .join('')}</select>
+        .join('')}</select>${extractNote(plan.extract, map)}
     </div>
   </div>
   <ol class="route">${route.stops
-    .map((s, i) => `<li data-stop="${i}" title="Show on the map"><span class="num">${i + 1}</span><div class="stop-body"><b>${escapeHtml(s.task.name)}</b>${keyIcon(s.task)}<div class="small">${escapeHtml(s.objective.description)}</div></div><button class="icon-btn stop-details" data-details-task="${s.task.id}" title="Details and pictures">🖼</button></li>`)
+    .map((s, i) => `<li data-stop="${i}" data-task="${s.task.id}" data-step="${s.objective.id}" title="Show on the map"><span class="num">${i + 1}</span><div class="stop-body"><b>${escapeHtml(s.task.name)}</b>${keyIcon(s.task)}<div class="small">${escapeHtml(s.objective.description)}</div></div><button class="icon-btn stop-details" data-details-task="${s.task.id}" title="Details and pictures">🖼</button></li>`)
     .join('')}</ol>
   ${route.stops.length ? `<p class="muted small" id="route-len">${routeLenText(route)}</p>` : ''}
   <p class="muted small">${route.startLive ? '📍 Following you: the route re-plans each time you take a screenshot.' : 'In raid, take a screenshot and the route re-plans from where you are.'}</p>
   ${route.anywhere.length ? `<h4>Anywhere on this map</h4><ul class="anywhere">${route.anywhere.map((a) => `<li><b>${escapeHtml(a.task.name)}</b>${keyIcon(a.task)}: ${escapeHtml(a.objective.description)}</li>`).join('')}</ul>` : ''}
+  ${elsewhereHtml}
   <button id="plan-fit" class="small-btn">Show whole route</button>
   <h3>Quests in this plan <span class="count">${tasks.length}</span></h3>
-  <div class="plan-cards">${tasks.map((t) => questCardHtml(t, taskState(t.id).status, { inPlan: true })).join('')}</div>`;
+  <div class="plan-cards">${tasks.map((t) => questCardHtml(t, taskState(t.id).status, { inPlan: true, ...numbers(t) })).join('')}</div>`;
 
   html += '<h3>Bring into the raid</h3>';
   const none = !loadout.keys.length && !loadout.bring.length && !loadout.gear.length && !loadout.questItems.length;
@@ -1171,6 +1286,7 @@ function wirePlan() {
       e.preventDefault();
       return QuestDetails.open(t.dataset.detailsTask);
     }
+    if (t.dataset.unplan) return togglePlanned(t.dataset.unplan);
     const scav = isScav();
     if (t.dataset.planType) {
       if (t.dataset.planType === getPlan().type) return;
@@ -1197,7 +1313,7 @@ function wirePlan() {
       if (h) mapView.flyTo(h.position);
       return;
     }
-    if (t.id === 'plan-clear') await window.tqm.setPlan(S.mapId, { ...getPlan(), ...(scav ? { scav: null } : { tasks: [], start: null, extract: null }) }); // the other kind of plan is kept
+    if (t.id === 'plan-clear') await window.tqm.setPlan(planKey(S.mapId), { ...getPlan(), ...(scav ? { scav: null } : { tasks: [], start: null, extract: null }) }); // the other kind of plan is kept
     if (t.id === 'plan-clear-start') await (scav ? saveScav({ start: null }) : savePlan({ start: null }));
     if (t.id === 'plan-fit') mapView.fitRoute(currentRoute());
     if (t.id === 'plan-pick-spawn') {
@@ -1209,10 +1325,76 @@ function wirePlan() {
       const start = near ? { ...near.spawn.position, label: `${scav ? 'Scav' : 'PMC'} spawn nearest you (${Math.round(near.distance)} m away)` } : null;
       if (start) await (scav ? saveScav({ start }) : savePlan({ start }));
     }
-    if (t.dataset.stop !== undefined) {
-      const stop = currentRoute().stops[Number(t.dataset.stop)];
-      if (stop) mapView.flyTo(stop.point.position);
+    if (t.dataset.stop !== undefined) showStop(Number(t.dataset.stop) + 1);
+  });
+}
+
+// ------------------------------------------------------------------ compact window
+/** The list under the map in the Compact window: the route's stops, next one first. */
+function renderCompact() {
+  if (!S.compact || !S.data || !S.mapId) return;
+  $('#compact-map').textContent = S.mapById.get(S.mapId)?.name || '';
+  const el = $('#compact-next');
+  const top = el.scrollTop;
+  const route = currentRoute();
+  const row = (num, attrs, title, text, end = '') => `<li ${attrs}>${num}<div class="stop-body"><b>${escapeHtml(title)}</b><div class="small">${escapeHtml(text)}</div></div>${end}</li>`;
+  const tick = (o) => `<input type="checkbox" data-obj="${o.id}" title="Done: takes it off the route">`;
+  let rows;
+  if (route.scav) rows = route.stops.map((s, i) => row(stopButton(i + 1), '', s.hotspot.name, Loot.hotspotSummary(s.hotspot), `<button class="icon-btn" data-looted="${s.id}" title="Mark as looted: drops it from the route for this raid">✓</button>`));
+  else {
+    rows = [
+      ...route.stops.map((s, i) => row(stopButton(i + 1), `data-task="${s.task.id}" data-step="${s.objective.id}"`, s.task.name, s.objective.description, tick(s.objective))),
+      ...route.anywhere.map((a) => row('<span class="stop-any" title="Anywhere on this map">•</span>', '', a.task.name, a.objective.description, tick(a.objective))),
+    ];
+  }
+  const empty = route.scav || plannedTasks().length ? 'No stops left on this route.' : 'No raid plan for this map yet. Go to Full view and pick quests in the Raid plan tab.';
+  el.innerHTML = rows.length ? `<ol class="route">${rows.join('')}</ol>` : `<p class="muted small">${empty}</p>`;
+  el.scrollTop = top;
+}
+
+/** Shrink to (or leave) a small always-on-top window: the map and your next stops. */
+async function setCompact(on) {
+  if (S.compact === on) return;
+  if (on) await showView('map');
+  const back = S.fullMapView;
+  S.fullMapView = on ? mapView.viewpoint() : null;
+  S.compact = on;
+  document.body.classList.toggle('compact', on);
+  await window.tqm.setCompact(on);
+  renderAll();
+  // once the window has its new size: go to you (in a raid) or your route, or back to where the map was
+  setTimeout(() => {
+    mapView.resized();
+    if (!on) {
+      mapView.goTo(back);
+      mapView.setSmall(false);
+      return;
     }
+    mapView.setSmall(true);
+    const p = S.state.position;
+    if (inRaid() && p?.map === S.mapId) mapView.focusPosition(p);
+    else mapView.fitRoute(currentRoute()) || mapView.fitAll();
+  }, 300);
+}
+
+function wireCompact() {
+  $('#compact-on').addEventListener('click', () => setCompact(true));
+  $('#compact-off').addEventListener('click', () => setCompact(false));
+  $('#compact-floor').addEventListener('change', (e) => showFloor(e.target.value));
+  const el = $('#compact-next');
+  el.addEventListener('click', (e) => {
+    const looted = e.target.closest('[data-looted]');
+    const n = e.target.closest('li')?.querySelector('.stop-num')?.dataset.n;
+    if (looted) {
+      lootedSet().add(looted.dataset.looted);
+      renderAll();
+    } else if (n && !e.target.matches('input')) showStop(Number(n));
+  });
+  el.addEventListener('change', async (e) => {
+    const id = e.target.dataset.obj;
+    if (!id) return;
+    await window.tqm.setObjective(id, true);
+    toast('Step done', 'ok', { label: 'Undo', onClick: () => window.tqm.setObjective(id, false) });
   });
 }
 
@@ -1395,6 +1577,7 @@ function wireQuestCards(el) {
     if (act === 'focus') {
       if (!mapView.focusTask(id)) toast('This quest\'s markers are hidden: they\'re filtered out by "Quest markers" (left of the map), or its steps here are ticked off');
     }
+    else if (act === 'stop') showStop(Number(btn.dataset.n));
     else if (act === 'details') QuestDetails.open(id);
     else if (act === 'plan') await togglePlanned(id);
     else if (act === 'complete') await markComplete(id);
@@ -1404,6 +1587,15 @@ function wireQuestCards(el) {
   el.addEventListener('change', (e) => {
     if (e.target.dataset.obj) window.tqm.setObjective(e.target.dataset.obj, e.target.checked);
   });
+}
+
+/** Pointing at a quest card or route stop lights up its markers on the map; pointing at a step, just that one's. */
+function wireHighlight(el) {
+  el.addEventListener('mouseover', (e) => {
+    const quest = e.target.closest('[data-task]');
+    mapView.highlight(quest?.dataset.task || null, e.target.closest('[data-step]')?.dataset.step || null);
+  });
+  el.addEventListener('mouseleave', () => mapView.highlight(null));
 }
 
 function wire() {
@@ -1418,7 +1610,8 @@ function wire() {
   KeysView.wire();
   StoryView.wire();
   ArmoryViews.wireGuns();
-  $('#floor-select').addEventListener('change', (e) => mapView.setFloor(e.target.value || null));
+  $('#floor-select').addEventListener('change', (e) => showFloor(e.target.value));
+  wireCompact();
   $('#filter-seg').addEventListener('click', (e) => {
     const f = e.target.closest('button')?.dataset.filter;
     if (f) window.tqm.setSettings({ markerFilter: f });
@@ -1458,12 +1651,17 @@ function wire() {
   $('#mode-select').addEventListener('change', (e) => window.tqm.setSettings({ viewMode: e.target.value || null }));
   $('#mode-warn').addEventListener('click', (e) => window.tqm.setSettings({ viewMode: e.currentTarget.dataset.mode }));
   $('#prestige-pill').addEventListener('click', () => showTab('settings'));
-  $('#position-chip').addEventListener('click', () => mapView.focusPosition(S.state.position));
+  $('#position-chip').addEventListener('click', () => {
+    const p = S.state.position;
+    mapView.focusPosition(p);
+    showFloor(mapView.floorAt(p));
+  });
 
   for (const b of document.querySelectorAll('.tabs button')) b.addEventListener('click', () => showTab(b.dataset.tab));
 
   // quest cards: This map, and the Raid plan's "Quests in this plan"
   for (const tab of ['#tab-here', '#tab-plan']) wireQuestCards($(tab));
+  for (const list of ['#tab-here', '#tab-plan', '#compact-next']) wireHighlight($(list));
 
   $('#here-search').addEventListener('input', renderHere);
   $('#here-search').addEventListener('keydown', (e) => {
@@ -1508,6 +1706,7 @@ function wire() {
     if (t.id === 'set-level') window.tqm.setProfile({ level: t.value ? Number(t.value) : null });
     if (t.id === 'set-faction') window.tqm.setProfile({ faction: t.value || null });
     if (t.id === 'set-follow') window.tqm.setSettings({ followRaidMap: t.checked });
+    if (t.id === 'set-follow-floor') window.tqm.setSettings({ followFloor: t.checked });
   });
   settings.addEventListener('click', async (e) => {
     const t = e.target;
@@ -1574,24 +1773,30 @@ async function onState(st) {
     }
   }
   if (!S.mapId && S.data) await selectMap(selectableMaps()[0]?.id);
-  prunePlans();
+  tidyPlans();
   renderAll();
 }
 
 (async function init() {
   wire();
   window.tqm.on('state', onState);
-  window.tqm.on('position', (p) => {
+  window.tqm.on('position', async (p) => {
     S.state.position = p;
-    if (p.map !== S.mapId && S.state.settings.followRaidMap && displayFor(p.map)) selectMap(p.map);
-    else {
+    if (p.map !== S.mapId && S.state.settings.followRaidMap && displayFor(p.map)) {
+      await selectMap(p.map);
+      followFloor(p);
+    } else {
+      followFloor(p);
       renderPosition();
       // re-plan the route from where you are now
-      if (S.state.settings.markerFilter === 'plan') mapView.setRoute(currentRoute(), { walk: !!S.state.settings.walkPaths });
+      if (shownFilter() === 'plan') mapView.setRoute(currentRoute(), { walk: !!S.state.settings.walkPaths });
       renderHere(); // its stop numbers follow the route
       renderPlan();
+      renderCompact();
     }
+    if (S.compact && p.map === S.mapId) mapView.panTo(p); // no room to look for yourself
   });
+  window.tqm.on('data', onNewData);
   window.tqm.on('toast', (t) => {
     if (t.kind === 'save-error') return toast(`Couldn't save your progress: ${t.error}. Close any other copy of the app and try again.`, 'error');
     if (t.kind === 'prestige') return toast(`Prestige detected in ${t.modeLabel}. Quest progress for that mode starts fresh.`, 'ok');

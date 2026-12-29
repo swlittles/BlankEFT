@@ -107,3 +107,33 @@ test('conflicts in a hand-made build are reported', () => {
   assert.strictEqual(e.conflicts, 2);
   assert.ok(e.parts.find((p) => p.mod.id === 'fg').conflictsWith.includes('stockA'));
 });
+
+test('trader prices: shown in their own currency, compared in roubles', () => {
+  const { buildArmory } = require('../src/main/armoryData');
+  const round = {
+    id: 'r1',
+    name: 'r1',
+    shortName: 'r1',
+    types: ['ammo', 'noFlea'],
+    properties: { propertiesType: 'ItemPropertiesAmmo', caliber: 'Caliber556x45NATO', damage: 50, penetrationPower: 40, projectileCount: 1 },
+    buyFromTrader: [
+      { trader: T, price: 9000, priceRUB: 9000, currency: 'RUB', minTraderLevel: 1 },
+      { trader: 'mechanic', price: 22, priceRUB: 3795, currency: 'USD', minTraderLevel: 1 },
+    ],
+  };
+  const a = buildArmory({ dataMode: 'pve', items: { data: { items: { r1: round }, itemCategories: {} } }, itemsEn: { data: {} }, barters: { data: [] }, traders: { data: {} }, tradersEn: { data: {} } });
+  const usd = a.ammo[0].sources.find((s) => s.currency === 'USD');
+  assert.deepStrictEqual([usd.price, usd.priceRUB], [22, 3795]);
+  assert.strictEqual(bestSource(a.ammo[0].sources, { traderLevels: {} }).source.currency, 'USD'); // cheapest
+  // 100 dollars costs more than 5000 roubles
+  const dear = trader(1, { price: 100, priceRUB: 17000, currency: 'USD' });
+  assert.strictEqual(bestSource([dear, trader(1, { price: 5000, priceRUB: 5000 })], { traderLevels: {} }).source.currency, 'RUB');
+});
+
+test('parts cost: a total in roubles, whatever each trader charges in', () => {
+  const armory = fixture();
+  armory.mods.stockA.sources = [trader(1, { price: 100, priceRUB: 17000, currency: 'USD' })];
+  const { stats } = require('../src/renderer/armory').evaluateTree(armory, 'gun', [{ slot: 'mod_stock', mod: 'stockA', children: [] }, { slot: 'mod_muzzle', mod: 'brake', children: [] }], { unlimited: true });
+  assert.deepStrictEqual(stats.cost, { USD: 100, RUB: 1000 });
+  assert.strictEqual(stats.costRUB, 18000);
+});

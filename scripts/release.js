@@ -29,7 +29,7 @@ execSync('npm test', { stdio: 'inherit' });
 
 const version = sh(`npm version ${bump} --no-git-tag-version`).replace(/^v/, '');
 git('add', 'package.json', 'package-lock.json');
-git('commit', '-m', `Release v${version}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`);
+git('commit', '-m', `Release v${version}\n\nCo-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`);
 git('tag', '-a', `v${version}`, '-m', `v${version}`);
 git('push', 'origin', 'main', `v${version}`);
 console.log(

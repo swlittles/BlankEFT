@@ -29,9 +29,16 @@
       <button class="status-pill warn" id="mode-warn" hidden></button>
       <div class="tb-right">
       <button id="update-btn" class="update-btn" hidden></button>
+      <button id="compact-on" title="Shrink to a small window that stays on top of the game: just the map and your next stops">Compact</button>
       <button class="toggle" id="pin-toggle" title="Keep this window on top of the game">Pin</button>
       </div>
     </header>
+
+    <div id="compact-bar">
+      <b id="compact-map"></b>
+      <select id="compact-floor" title="Floor"></select>
+      <button id="compact-off" class="small-btn" title="Back to the full window">Full view</button>
+    </div>
 
     <div id="body">
       <aside id="filters" class="map-only" aria-label="Map filters">
@@ -75,6 +82,7 @@
         <button id="filters-toggle" class="map-only" title="Hide map filters">‹</button>
         <button id="sidebar-toggle" title="Hide the sidebar">›</button>
       </div>
+      <section id="compact-next" aria-label="Next stops"></section>
       <aside id="sidebar">
         <nav class="tabs">
           <button data-tab="here" class="active">This map</button>
@@ -134,6 +142,7 @@
     <script src="armory.js"></script>
     <script src="armoryViews.js"></script>
     <script src="pathing.js"></script>
+    <script src="declutter.js"></script>
     <script src="mapView.js"></script>
     <script src="questDetails.js"></script>
     <script src="bossesView.js"></script>

@@ -1,5 +1,5 @@
 'use strict';
-/* global L */
+/* global L, Declutter */
 // Leaflet map that draws tarkov.dev's map art with the same game-coordinate projection
 // tarkov.dev uses (projection logic adapted from the-hideout/tarkov-dev, MIT licensed).
 
@@ -98,6 +98,18 @@ class MapView {
     this.positionLayer = null;
     this.markerIndex = new Map(); // taskId -> [marker]
     this.loadToken = 0;
+    this.routeBadges = []; // numbered stops, S and E: [{ marker, position }]
+    this.lit = null; // { taskId, objectiveId } of the quest card under the pointer
+  }
+
+  /** In the small Compact window a whole map only fits when you can zoom out further than usual. */
+  get minZoom() {
+    return (this.display?.minZoom ?? 1) - (this.small ? 2 : 0);
+  }
+
+  setSmall(small) {
+    this.small = small;
+    this.map?.setMinZoom(this.minZoom);
   }
 
   get floors() {
@@ -119,6 +131,8 @@ class MapView {
     this.openPopupKey = null;
     this.walk = null; // walking-path grid for this map, built on first use
     this.lastRoute = null;
+    this.extractMarkers = [];
+    this.routeBadges = [];
     if (!display) return;
 
     const maxZoom = Math.max(7, display.maxZoom || 5);
@@ -126,7 +140,7 @@ class MapView {
       crs: getCRS(display),
       attributionControl: false,
       zoomControl: true,
-      minZoom: display.minZoom ?? 1,
+      minZoom: this.minZoom,
       maxZoom,
       zoomSnap: 0.25,
       zoomDelta: 0.5,
@@ -148,6 +162,7 @@ class MapView {
       this.el.style.setProperty('--label-px', `${px.toFixed(1)}px`);
     };
     map.on('zoom', scaleLabels);
+    map.on('zoomend', () => this.spreadLabels());
     scaleLabels();
     // Opened while the map is hidden (another tab is showing): there's no size to fit to yet, so
     // resized() fits it once there is. (Max bounds wait too: with no size, Leaflet would start
@@ -236,6 +251,7 @@ class MapView {
   resized() {
     if (!this.map) return;
     this.map.invalidateSize({ pan: false });
+    this.spreadLabels(); // (names have no width to measure while the map is hidden)
     const size = this.map.getSize();
     if (!this.pendingFit || !size.x || !size.y) return;
     this.pendingFit();
@@ -247,6 +263,7 @@ class MapView {
     const layer = L.tileLayer(url, {
       tileSize: this.display.tileSize || 256,
       bounds: getBounds(this.display.bounds),
+      minNativeZoom: this.display.minZoom ?? 1,
       maxNativeZoom: this.display.maxZoom,
       maxZoom: this.map.getMaxZoom(),
       ...opts,
@@ -269,8 +286,15 @@ class MapView {
     return null;
   }
 
+  /** The floor you're on at a position. Where two floors' heights overlap, the one being shown wins. */
+  floorAt(p) {
+    const shown = (this.display?.layers || []).find((l) => l.name === this.floor);
+    return shown && onLayer({ position: p }, shown) ? shown.name : this.floorFor({ position: p });
+  }
+
   async setFloor(name) {
     if (!this.map) return;
+    const map = this.map;
     this.floor = name || null;
     if (this.floorLayer) {
       this.floorLayer.remove();
@@ -289,6 +313,7 @@ class MapView {
     } else if (layer?.svgPath) {
       try {
         const inner = sanitizeSvg(await window.tqm.getSvg(layer.svgPath));
+        if (this.map !== map || this.floor !== layer.name) return; // another floor or map was picked meanwhile
         const outer = document.createElementNS(SVG_NS, 'svg');
         outer.setAttribute('viewBox', inner.getAttribute('viewBox'));
         outer.appendChild(inner);
@@ -339,7 +364,7 @@ class MapView {
         iconAnchor: [11, 11],
         popupAnchor: [0, -10],
       });
-      const marker = L.marker(pos(e.item.position), { icon, riseOnHover: true, floor, outlineLayer, taskId: e.task.id, popKey: `quest|${e.task.id}|${e.objective.id}|${pos(e.item.position)}` });
+      const marker = L.marker(pos(e.item.position), { icon, riseOnHover: true, floor, outlineLayer, taskId: e.task.id, objectiveId: e.objective.id, popKey: `quest|${e.task.id}|${e.objective.id}|${pos(e.item.position)}` });
       marker.bindTooltip(`${escapeHtml(e.task.name)}<br><span class="tt-sub">${escapeHtml(e.questItem?.name || e.objective.description)}</span>`, {
         direction: 'top',
         offset: [0, -10],
@@ -351,6 +376,79 @@ class MapView {
       this.markerIndex.get(e.task.id).push(marker);
     }
     this.refreshFloorDimming();
+    this.applyHighlight();
+  }
+
+  /** Light up a quest's markers and stops (or just one step's), and fade the others. null: back to normal. */
+  highlight(taskId, objectiveId = null) {
+    const next = taskId ? { taskId, objectiveId } : null;
+    if (this.lit?.taskId === next?.taskId && this.lit?.objectiveId === next?.objectiveId) return;
+    this.lit = next;
+    this.applyHighlight();
+  }
+
+  applyHighlight() {
+    const all = [...[...this.markerIndex.values()].flat(), ...this.routeBadges.map((b) => b.marker)];
+    const ofTask = this.lit ? all.filter((m) => m.options.taskId === this.lit.taskId) : [];
+    const ofStep = ofTask.filter((m) => m.options.objectiveId === this.lit.objectiveId);
+    const on = new Set(ofStep.length ? ofStep : ofTask); // a step with no marker lights the whole quest
+    this.el.classList.toggle('has-lit', on.size > 0);
+    for (const m of all) {
+      m.getElement()?.classList.toggle('lit', on.has(m));
+      m.options.outlineLayer?.getElement()?.classList.toggle('lit', on.has(m));
+    }
+  }
+
+  /**
+   * Moves route badges and extract names apart where they'd cover each other. How crowded it gets
+   * depends on the zoom, so this runs again after every zoom. (Once per frame, before it's painted.)
+   */
+  spreadLabels() {
+    if (this.spreading) return;
+    this.spreading = requestAnimationFrame(() => {
+      this.spreading = null;
+      this.spreadNow();
+    });
+  }
+
+  spreadNow() {
+    if (!this.map || !this.map.getSize().x) return;
+    const at = (p) => this.map.latLngToLayerPoint(pos(p));
+    const dot = (p, size) => ({ ...xy(at(p)), w: size, h: size });
+    const xy = (pt) => ({ x: pt.x, y: pt.y });
+
+    const badges = this.routeBadges.filter((b) => b.marker.getElement());
+    const badgeBoxes = badges.map((b) => {
+      const pt = at(b.position);
+      return { x: pt.x, y: pt.y - 16, w: 21, h: 21, moves: Declutter.BADGE_MOVES };
+    });
+    // a badge shouldn't sit on another stop's spot either
+    const moved = Declutter.declutter(badgeBoxes, badges.map((b) => dot(b.position, 8)));
+    badges.forEach((b, i) => {
+      const [dx, dy] = moved[i];
+      const el = b.marker.getElement();
+      el.querySelector('span').style.transform = dx || dy ? `translate(${dx}px, ${dy}px)` : '';
+      // a line back to the spot (which is 16 px below the badge's usual centre)
+      const line = el.querySelector('i');
+      line.hidden = !dx && !dy;
+      line.style.width = `${Math.hypot(dx, dy - 16)}px`;
+      line.style.transform = `rotate(${Math.atan2(dy - 16, dx)}rad)`;
+    });
+
+    const names = (this.extractMarkers || []).map((m) => ({ m, el: m.getElement()?.querySelector('.ex-name') })).filter((n) => n.el);
+    for (const n of names) n.width = n.el.offsetWidth;
+    const shown = names.filter((n) => n.width);
+    const nameBoxes = shown.map((n) => {
+      const pt = this.map.latLngToLayerPoint(n.m.getLatLng());
+      return { x: pt.x + 10 + n.width / 2, y: pt.y, w: n.width, h: 15, moves: Declutter.labelMoves(n.width) };
+    });
+    const taken = [
+      ...badgeBoxes.map((b, i) => ({ ...b, x: b.x + moved[i][0], y: b.y + moved[i][1] })),
+      ...shown.map((n) => ({ ...xy(this.map.latLngToLayerPoint(n.m.getLatLng())), w: 12, h: 12 })),
+    ];
+    Declutter.declutter(nameBoxes, taken).forEach(([dx, dy], i) => {
+      shown[i].el.style.transform = dx || dy ? `translate(${dx}px, ${dy}px)` : '';
+    });
   }
 
   /**
@@ -401,6 +499,7 @@ class MapView {
       m.bindPopup(() => this.handlers.extractPopup(ex), { maxWidth: 320, minWidth: 240, className: 'quest-popup' });
       m.addTo(this.extractLayer);
     }
+    this.spreadLabels();
     this.refreshFloorDimming();
   }
 
@@ -641,8 +740,10 @@ class MapView {
     this.lastRoute = route;
     this.lastWalk = walk;
     this.routeLayer.clearLayers();
+    this.routeBadges = [];
     this.walkMeters = null;
-    if (!route || (!route.stops.length && !route.start && !route.candidates?.length)) return;
+    this.spreadLabels(); // extract names can go back to where badges were
+    if (!route || (!route.stops.length && !route.start && !route.candidates?.length)) return this.applyHighlight();
     const stops = [];
     if (route.start) stops.push(route.start);
     for (const s of route.stops) stops.push(s.point.position);
@@ -661,33 +762,69 @@ class MapView {
       L.polyline(pts, { className: 'route-line-shadow', weight: 7, interactive: false }).addTo(this.routeLayer);
       L.polyline(pts, { className: walked ? 'route-line walked' : 'route-line', weight: 3, dashArray: walked ? '2 7' : '8 7', interactive: false }).addTo(this.routeLayer);
     }
-    const badge = (p, text, cls, extra) => {
+    const badge = (p, text, cls, extra, ids) => {
       const m = L.marker(pos(p), {
         zIndexOffset: cls === 'cand' ? 1400 : 1500,
         interactive: !!extra,
-        icon: L.divIcon({ className: `route-badge ${cls}`, html: `<span>${text}</span>`, iconSize: [20, 20], iconAnchor: [10, 26] }),
+        ...ids,
+        icon: L.divIcon({ className: `route-badge ${cls}`, html: `<i hidden></i><span>${text}</span>`, iconSize: [20, 20], iconAnchor: [10, 26] }),
       }).addTo(this.routeLayer);
       if (extra?.tip) m.bindTooltip(extra.tip, { direction: 'top', offset: [0, -26], className: 'quest-tooltip' });
       if (extra?.click) m.on('click', extra.click);
-      return m;
+      if (cls !== 'cand') this.routeBadges.push({ marker: m, position: p });
     };
     // Scav runs: other loot hotspots you could add (click toggles them in or out of the route)
     for (const c of route.candidates || []) badge(c.position, '+', 'cand', { tip: c.tip, click: () => this.handlers.hotspotClick?.(c.id) });
     if (route.start) badge(route.start, 'S', 'start');
     route.stops.forEach((s, i) =>
-      badge(s.point.position, i + 1, 'stop', s.tip ? { tip: s.tip, click: s.id ? () => this.handlers.hotspotClick?.(s.id) : null } : null)
+      badge(s.point.position, i + 1, 'stop', s.tip ? { tip: s.tip, click: s.id ? () => this.handlers.hotspotClick?.(s.id) : null } : null, { taskId: s.task?.id, objectiveId: s.objective?.id })
     );
     if (route.end) badge(route.end, 'E', 'end');
+    this.applyHighlight();
   }
 
+  /** Where the map is looking, for goTo() later. */
+  viewpoint() {
+    return this.map && { map: this.apiMap?.id, center: this.map.getCenter(), zoom: this.map.getZoom() };
+  }
+
+  goTo(view) {
+    if (this.map && view && view.map === this.apiMap?.id) this.jump(() => this.map.setView(view.center, view.zoom, { animate: false }));
+    else this.fitAll();
+  }
+
+  fitAll() {
+    if (this.map) this.jump(() => this.map.fitBounds(getBounds(this.display.bounds), { animate: false }));
+  }
+
+  /** Move the map at once. (Max bounds are off meanwhile: Leaflet may still be panning back inside them after a resize, and that would carry on from the new place.) */
+  jump(move) {
+    this.map.setMaxBounds(null);
+    move();
+    this.map.setMaxBounds(scaledBounds(this.display.bounds, 1.5));
+  }
+
+  panTo(p) {
+    this.map?.panTo(pos(p));
+  }
+
+  /** Returns whether there was a route to show. */
   fitRoute(route) {
-    if (!this.map || !route) return;
+    if (!this.map || !route) return false;
     const pts = [...(route.start ? [pos(route.start)] : []), ...route.stops.map((s) => pos(s.point.position)), ...(route.end ? [pos(route.end)] : [])];
     if (pts.length) this.map.flyToBounds(L.latLngBounds(pts).pad(0.25), { duration: 0.6, maxZoom: (this.display.maxZoom || 5) + 0.5 });
+    return pts.length > 0;
   }
 
   flyTo(p) {
     if (this.map && p) this.map.flyTo(pos(p), Math.max(this.map.getZoom(), (this.display.maxZoom || 5) - 0.5), { duration: 0.5 });
+  }
+
+  /** A ring that pulses at a spot for a moment, so you see where the map just went. */
+  ping(p) {
+    if (!this.map) return;
+    const m = L.marker(pos(p), { interactive: false, keyboard: false, zIndexOffset: 1450, icon: L.divIcon({ className: 'map-ping', html: '<span></span>', iconSize: [44, 44], iconAnchor: [22, 22] }) }).addTo(this.map);
+    setTimeout(() => m.remove(), 2600);
   }
 
   setPosition(p) {

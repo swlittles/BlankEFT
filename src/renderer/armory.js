@@ -262,12 +262,14 @@ function evaluateTree(armory, weaponId, tree, ctx) {
   }
   const sumRecoil = parts.reduce((s, p) => s + p.mod.recoil, 0);
   const sumErgo = parts.reduce((s, p) => s + p.mod.ergo, 0);
-  const cost = {};
+  const cost = {}; // in each trader's own currency
+  let costRUB = 0; // the same, all in roubles
   for (const p of parts) {
     const s = p.avail.source;
     if (s && s.price && s.kind !== 'barter') {
       const cur = s.kind === 'flea' ? 'RUB' : s.currency || 'RUB';
       cost[cur] = (cost[cur] || 0) + s.price;
+      costRUB += s.priceRUB ?? s.price;
     }
   }
   return {
@@ -283,6 +285,7 @@ function evaluateTree(armory, weaponId, tree, ctx) {
       recoilH: Math.round(weapon.recoilH * (1 + sumRecoil)),
       weight: Math.round(parts.reduce((s, p) => s + p.mod.weight, 0) * 100) / 100,
       cost,
+      costRUB,
     },
   };
 }

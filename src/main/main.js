@@ -1,7 +1,7 @@
 'use strict';
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, screen } = require('electron');
 const { Store } = require('./store');
 const { TarkovData } = require('./tarkovData');
 const { LogWatcher, folderTime } = require('./logWatcher');
@@ -9,6 +9,7 @@ const { findLogsDir, findScreenshotsDir } = require('./eftPaths');
 const { computeTaskStates } = require('./questState');
 const { dataModeFor } = require('./logParser');
 const { watchScreenshots } = require('./screenshotWatcher');
+const { compactBounds, COMPACT_MIN } = require('./compactWindow');
 const { initUpdater } = require('./updater');
 const { WikiImages } = require('./wikiImages');
 const { StoryScanner, storyProgress } = require('./storyLog');
@@ -232,6 +233,21 @@ function startScreenshotWatcher() {
   } catch {
     screenshotWatcher = null;
   }
+}
+
+// ---------------------------------------------------------------- keeping the data fresh
+// Quests, maps and prices are downloaded at startup. When the app stays open for days, get them again
+// once they're 6 hours old, but not during a raid. (A raid that "lasts" longer than any raid can is
+// one whose end never got logged.)
+const REFRESH_CHECK_MS = 30 * 60 * 1000;
+const LONGEST_RAID_MS = 90 * 60 * 1000;
+async function refreshOldData() {
+  const { status, since } = live.raid;
+  if (['loading', 'inRaid'].includes(status) && Date.now() - (since || 0) < LONGEST_RAID_MS) return;
+  const modes = await data.refreshOld();
+  if (!modes.length) return;
+  send('data', { modes });
+  pushState();
 }
 
 // ---------------------------------------------------------------- state for the UI
@@ -504,13 +520,15 @@ function registerIpc() {
   });
 
   ipcMain.handle('settings:set', (_e, patch) => {
-    const allowed = ['viewMode', 'markerFilter', 'showExtracts', 'showSpawns', 'followRaidMap', 'alwaysOnTop', 'questSort', 'sidebarCollapsed', 'filtersCollapsed', 'walkPaths', 'showLocks', 'extractFactions', 'showLoot', 'lootCats', 'showBosses'];
+    const allowed = ['viewMode', 'markerFilter', 'showExtracts', 'showSpawns', 'followRaidMap', 'followFloor', 'alwaysOnTop', 'questSort', 'sidebarCollapsed', 'filtersCollapsed', 'walkPaths', 'showLocks', 'extractFactions', 'showLoot', 'lootCats', 'showBosses'];
     const clean = {};
     for (const k of allowed) if (k in patch) clean[k] = patch[k];
     store.setSettings(clean);
-    if ('alwaysOnTop' in clean && win) win.setAlwaysOnTop(!!clean.alwaysOnTop);
+    if ('alwaysOnTop' in clean && win) win.setAlwaysOnTop(!!clean.alwaysOnTop || !!fullWindow);
     pushState();
   });
+
+  ipcMain.handle('window:compact', (_e, on) => setCompact(!!on));
 
   ipcMain.handle('folder:pick', async (_e, kind) => {
     const r = await dialog.showOpenDialog(win, {
@@ -539,6 +557,29 @@ function registerIpc() {
 }
 
 // ---------------------------------------------------------------- app
+const MIN_SIZE = [900, 600];
+let fullWindow = null; // while the Compact window is showing: { bounds, maximized } to go back to
+
+/** Compact: a small always-on-top window for over the game, in the place you last left it. */
+function setCompact(on) {
+  if (!win || on === !!fullWindow) return;
+  if (on) {
+    fullWindow = { bounds: win.getNormalBounds(), maximized: win.isMaximized() };
+    if (fullWindow.maximized) win.unmaximize();
+    win.setMinimumSize(COMPACT_MIN.width, COMPACT_MIN.height);
+    win.setBounds(compactBounds(store.settings.compactBounds, screen.getAllDisplays(), screen.getDisplayMatching(fullWindow.bounds)));
+    win.setAlwaysOnTop(true);
+    return;
+  }
+  const { bounds, maximized } = fullWindow;
+  store.setSettings({ compactBounds: win.getBounds() });
+  fullWindow = null;
+  win.setAlwaysOnTop(!!store.settings.alwaysOnTop);
+  win.setBounds(bounds);
+  win.setMinimumSize(...MIN_SIZE);
+  if (maximized) win.maximize();
+}
+
 function createWindow() {
   // TQM_HIDDEN: dev aid, renders offscreen so test runs never put a window on screen
   const hidden = !!process.env.TQM_HIDDEN;
@@ -546,8 +587,8 @@ function createWindow() {
     show: !hidden,
     width: Number(process.env.TQM_WIDTH) || 1500, // TQM_WIDTH: dev aid for testing layouts
     height: Number(process.env.TQM_HEIGHT) || 950, // TQM_HEIGHT: same, for short windows
-    minWidth: 900,
-    minHeight: 600,
+    minWidth: MIN_SIZE[0],
+    minHeight: MIN_SIZE[1],
     backgroundColor: '#14161a',
     title: 'Tarkov Quest Map',
     icon: path.join(__dirname, '..', '..', 'assets', 'icon.png'),
@@ -560,6 +601,9 @@ function createWindow() {
       sandbox: true,
       offscreen: hidden,
     },
+  });
+  win.on('close', () => {
+    if (fullWindow) store.setSettings({ compactBounds: win.getBounds() }); // closed while compact
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -616,6 +660,7 @@ app.whenReady().then(async () => {
   createWindow();
   initUpdater(send, () => store.flush());
   startScreenshotWatcher();
+  setInterval(refreshOldData, REFRESH_CHECK_MS);
   await startWatching();
 });
 

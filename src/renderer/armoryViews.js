@@ -24,11 +24,13 @@ function resetArmory() {
   buildCache.clear();
 }
 
-async function ensureArmory(force) {
+/** renew: get it from the app again (new prices came in), showing the old data until it's here. */
+async function ensureArmory({ renew = false } = {}) {
   const mode = S.state.dataMode;
-  if (AV.armory && AV.dataMode === mode && !force) return AV.armory;
-  if (!AV.loading || force) {
-    AV.loading = window.tqm.getArmory({ mode: S.state.mode, force }).then((a) => {
+  if (AV.armory && AV.dataMode === mode && !renew) return AV.armory;
+  if (!AV.loading || renew) {
+    AV.loading = window.tqm.getArmory({ mode: S.state.mode }).then((a) => {
+      if (renew) buildCache.clear();
       AV.armory = a;
       AV.dataMode = mode;
       AV.loading = null;
@@ -372,9 +374,13 @@ function drawGuns() {
     .sort((x, y) => y.a.pen - x.a.pen)
     .slice(0, 3);
   const stock = w.preset;
-  const costs = Object.entries(build.stats.cost)
-    .map(([cur, v]) => money(v, cur))
-    .join(' + ');
+  // the total in roubles, and what that is in each currency when some parts cost dollars or euros
+  const mixed = Object.keys(build.stats.cost).some((cur) => cur !== 'RUB');
+  const total = build.stats.costRUB ? `${mixed ? '≈ ' : ''}${money(build.stats.costRUB)}` : '–';
+  const costNote = [
+    mixed ? Object.entries(build.stats.cost).map(([cur, v]) => money(v, cur)).join(' + ') : '',
+    build.parts.some((p) => p.avail.source?.kind === 'barter') ? 'plus barters' : '',
+  ].filter(Boolean).join(', ');
 
   el.innerHTML = `${progressPanel()}
   <div class="split">
@@ -407,7 +413,7 @@ function drawGuns() {
         ${statCell('Vertical recoil', build.stats.recoilV, stock?.recoilV, true)}
         ${statCell('Horizontal recoil', build.stats.recoilH, stock?.recoilH, true)}
         ${statCell('Ergonomics', build.stats.ergo, stock?.ergo, false)}
-        <div class="stat"><div class="label">Parts cost</div><div class="value small-value">${costs || '–'}</div>${build.parts.some((p) => p.avail.source?.kind === 'barter') ? '<span class="muted">+ barters</span>' : ''}</div>
+        <div class="stat"><div class="label">Parts cost</div><div class="value small-value">${total}</div>${costNote ? `<span class="muted">${costNote}</span>` : ''}</div>
         ${endgame ? `<div class="stat endgame"><div class="label">Endgame meta</div><div class="value small-value">${endgame.stats.recoilV} / ${endgame.stats.recoilH} · ergo ${endgame.stats.ergo}</div><span class="muted">vertical / horizontal</span></div>` : ''}
       </div>
       ${build.conflicts ? '<p class="warn-box">Some parts in this build can\'t be fitted together (marked ⚠). Change one of them.</p>' : ''}

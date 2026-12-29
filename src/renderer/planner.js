@@ -160,6 +160,26 @@ function stopNumbers(stops) {
   return out;
 }
 
+/** The stop number of each step on the route: Map objectiveId -> 1-based stop number. */
+function stepNumbers(stops) {
+  return new Map((stops || []).flatMap((s, i) => (s.objective ? [[s.objective.id, i + 1]] : [])));
+}
+
+/**
+ * Two versions of a map (Factory and Night Factory…) share one plan. Joins plans made for each before
+ * they did: every quest from both, and `main`'s other choices where it has any.
+ */
+function mergePlans(main, other) {
+  if (!main) return other;
+  return {
+    type: main.type || other.type,
+    tasks: [...new Set([...(main.tasks || []), ...(other.tasks || [])])],
+    start: main.start || other.start || null,
+    extract: main.extract || other.extract || null,
+    scav: main.scav || other.scav || null,
+  };
+}
+
 /**
  * What to bring into the raid for the planned quests.
  * Every requirement is a list of alternatives (any one of them works).
@@ -219,6 +239,6 @@ function nearestSpawn(spawns, p) {
   return best ? { spawn: best, distance: bestD } : null;
 }
 
-const Planner = { planRoute, stopNumbers, buildLoadout, nearestSpawn, objectiveRelevant, objectivePoints, exitTarget };
+const Planner = { planRoute, stopNumbers, stepNumbers, mergePlans, buildLoadout, nearestSpawn, objectiveRelevant, objectivePoints, exitTarget };
 if (typeof module !== 'undefined' && module.exports) module.exports = Planner;
 if (typeof window !== 'undefined') window.Planner = Planner;

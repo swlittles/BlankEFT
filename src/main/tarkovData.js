@@ -69,8 +69,8 @@ class TarkovData {
   }
 
   /** Build (or return cached) the compact model for a data mode ('regular' | 'pve'). */
-  async load(dataMode, { force = false } = {}) {
-    if (!force && this.models.has(dataMode)) return this.models.get(dataMode);
+  async load(dataMode, { force = false, renew = false } = {}) {
+    if (!force && !renew && this.models.has(dataMode)) return this.models.get(dataMode);
     const get = (p) => this.cachedJson(`${JSON_BASE}/${dataMode}/${p}`, `${dataMode}_${p}.json`, { force });
     const [tasks, tasksEn, maps, mapsEn, traders, tradersEn, items, itemsEn, barters, mapsConfig] = await Promise.all([
       get('tasks'),
@@ -98,10 +98,31 @@ class TarkovData {
       mapsConfig,
       extraTasks: this.extraTasks(),
     });
-    model.fetchedAt = Math.min(tasks.fetchedAt, maps.fetchedAt);
-    model.stale = [tasks, maps].some((r) => r.stale);
+    const parts = [tasks, tasksEn, maps, mapsEn, traders, tradersEn, items, itemsEn, barters];
+    model.fetchedAt = Math.min(...parts.map((r) => r.fetchedAt));
+    model.stale = parts.some((r) => r.stale);
     this.models.set(dataMode, model);
     return model;
+  }
+
+  /**
+   * Download again whatever is loaded and more than 6 hours old, for when the app stays open for days.
+   * With no connection the old data stays, and the next call tries again.
+   * @returns the data modes that have new data
+   */
+  async refreshOld() {
+    const updated = [];
+    for (const [dataMode, old] of [...this.models]) {
+      if (Date.now() - old.fetchedAt < MAX_AGE_MS) continue;
+      const model = await this.load(dataMode, { renew: true }).catch(() => null);
+      if (!model || model.stale) {
+        this.models.set(dataMode, old);
+        continue;
+      }
+      this.armories?.delete(dataMode); // ammo, parts and prices come from the same download
+      updated.push(dataMode);
+    }
+    return updated;
   }
 
   extraTasks() {

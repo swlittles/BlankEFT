@@ -12,7 +12,9 @@ const DEFAULTS = {
     markerFilter: 'active', // 'active' | 'available' | 'all'
     showExtracts: true,
     followRaidMap: true,
+    followFloor: true, // show the floor you're on when your position comes in
     alwaysOnTop: false,
+    compactBounds: null, // where the Compact window was last: { x, y, width, height }
     sidebarCollapsed: false,
     filtersCollapsed: false, // the Map filters panel on the left
     showLocks: false,
@@ -30,7 +32,7 @@ const DEFAULTS = {
 };
 
 function emptyProfile() {
-  // plans: { [mapId]: { type: 'pmc'|'scav', tasks: [taskId], start: {x,y,z,label}|null, extract: name|null,
+  // plans (versions of one map, like Factory and Night Factory, share the first one's): { [mapId]: { type: 'pmc'|'scav', tasks: [taskId], start: {x,y,z,label}|null, extract: name|null,
   //   scav: { start, extract, cats: [lootCat], picks: [hotspotId]|null, size } } }
   // prestiges: [time] detected from logs; quest progress before the latest one is ignored unless ignorePrestige
   // prestigeManual: { level, time } = "I was prestige <level> at <time>"; later detected prestiges add to it
